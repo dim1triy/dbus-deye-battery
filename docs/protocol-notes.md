@@ -196,20 +196,31 @@ grown since V3.3 or this firmware encodes it differently.
 Settling it needs a newer protocol revision, or the vendor confirming which
 cells an SE-F12-C contains. Until then it stays a numeric diagnostic.
 
-## Open: `0x400` system status enumeration
+## Partially resolved: `0x400` system status enumeration
 
-**Unknown.** `system.substate_raw` is published as an opaque number and is
-never used as a control input.
+The mode↔substate mapping is now observation-backed. `system.substate_raw`
+stays published as an opaque number and is never used as a control input.
 
-At the reference sample `0x400` byte 6 read `0x12` (18) while the app showed
-`System Status 2` and `System Sub-status 3`, with `System Operating Status:
-Standby`. Reading the byte as two nibbles gives 1 and 2, one below each of the
-app's numbers, which would fit a 0-based wire value displayed 1-based — but
-that is a single data point and two coincidences, so it is recorded as an
-observation, not a mapping.
+A 34-hour preserved capture (2026-11-28 .. 2026-11-30, 132,981 frames of
+pack 1, analysed with `tools/analyze-0x400.py`) correlated the substate with
+the decoded mode:
 
-Values observed on the wire so far: `0x0003`, `0x0008`, `0x0010`, `0x0011`,
-`0x0012`.
+| mode (decoded) | dominant substate | other substates seen under that mode |
+|---|---|---|
+| standstill | **3** (61938 of 64538 frames) | 1, 2, 7, 8, 9, 15 (each ≤ 1500) |
+| discharge | **9** (37810 of 40410) | 1, 2, 3, 7, 8 (each ≤ 1500) |
+| charge | **15** (28450 of 28545) | 1, 3, 13, 14 (each ≤ 31) |
+
+The transitional substates climb towards the steady-state value of the mode
+they appear under (1→2→3, 7→8→9, 13→14→15) and the three audiences sit six
+apart (1/7/13 start a standstill, discharge and charge band respectively) —
+a structure, not a formal specification, so the mapping above is recorded as
+capture-backed, not contractual.
+
+Still unknown: what the app's "System Status / Sub-status" numbers read for
+each wire value. The single earlier sample (`0x12` on the wire, app showed
+System Status 2 / Sub-status 3 / Standby) does not fit the 6-per-band
+structure above, so it is kept as a loose observation.
 
 ## Open: the fifth MOS
 
