@@ -22,6 +22,12 @@ COMPACT = "(20.5) can0 401#0101020005000300 R"
 OTHER_ID = "(30.0) can0  355   [8]  64 00 64 00 00 00 00 00"
 GARBAGE = "not a candump line at all"
 
+# Curated real-wire excerpt from a live Deye SE-F5 Pro-C: every
+# mode/substate pair of the docs/protocol-notes.md table, a balancing
+# episode (cells 2/6/10) and a stable cycle counter; pack 1 frames only
+# (the captures were taken with the 400:7FF filter).
+REAL = Path(__file__).resolve().parent / "data" / "deye-se-f5p-0x400-modes.log"
+
 
 def _write(tmp_path, *lines: str) -> list[str]:
     capture = tmp_path / "capture.log"
@@ -63,3 +69,28 @@ def test_fault_levels_are_named(tmp_path):
     )
     report = summarize(frames(captures))
     assert report["fault_counts"] == {"minor": 1, "major": 1}
+
+
+def test_real_excerpt_backs_the_protocol_notes_table():
+    report = summarize(frames([str(REAL)]))
+    counts = report["mode_substate_counts"]
+
+    # The dominant pairs of the docs/protocol-notes.md table, all present.
+    for pair in ("standstill/substate-3", "charge/substate-15",
+                 "discharge/substate-9"):
+        assert counts[pair] >= 60, pair
+
+    # Every substate value the wire has shown, pack 1 only (400:7FF filter).
+    assert report["substates_per_pack"] == {1: [1, 2, 3, 7, 8, 9, 13, 14, 15]}
+    assert set(report["packs"]) == {1}
+
+    # A healthy bank and a stable cycle counter.
+    assert report["fault_counts"] == {"none": report["total_frames"]}
+    assert report["cycle_decreases"] == []
+    assert report["cycles_last_per_pack"] == {1: 2}
+
+    # The balancing episode: bits are cell numbers, little-endian.
+    assert report["balance_union_mask"] == "0x0222"
+    assert sorted(report["balance_cells_first_seen"]) == [
+        "cell-10", "cell-2", "cell-6",
+    ]

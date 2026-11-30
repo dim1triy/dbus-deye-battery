@@ -217,6 +217,12 @@ apart (1/7/13 start a standstill, discharge and charge band respectively) —
 a structure, not a formal specification, so the mapping above is recorded as
 capture-backed, not contractual.
 
+A curated excerpt of these captures — every pair above, a balancing episode
+(cells 2/6/10) and the stable cycle counter — ships as
+`tests/data/deye-se-f5p-0x400-modes.log` and is asserted by
+`tests/test_analyze_0x400.py`, so the table is reproducible from the
+repository alone, without the preserved multi-hour files.
+
 Still unknown: what the app's "System Status / Sub-status" numbers read for
 each wire value. The single earlier sample (`0x12` on the wire, app showed
 System Status 2 / Sub-status 3 / Standby) does not fit the 6-per-band
