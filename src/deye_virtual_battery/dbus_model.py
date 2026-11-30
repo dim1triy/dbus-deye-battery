@@ -58,6 +58,10 @@ def build_mock_dbus_model(
     pack_count = _effective(fields, "bank.pack_count")
     batteries = pack_count if isinstance(pack_count, int) and pack_count > 0 else 1
     balancing = _effective(fields, "bank.balancing")
+    # The v3.3 condition names the decoder already resolves per pack, united
+    # for the bank by BankView.  An empty list is a healthy bank and publishes
+    # as an empty string, which stays distinct from None, the invalid value.
+    active_conditions = _effective(fields, "bank.active_pack_conditions")
     paths: dict[str, Any] = {
         "/Mgmt/ProcessName": "deye-virtual-battery-shadow",
         "/Mgmt/ProcessVersion": f"{VERSION}-shadow",
@@ -210,6 +214,32 @@ def build_mock_dbus_model(
         "/Diagnostics/Victron/SystemStatusRaw": policy["diagnostics"][
             "victron_system_status_raw"
         ],
+        # 0x35C requests the pack asserts about itself.  A full-charge request
+        # is the BMS asking for an absorption session, so it is published with
+        # the other request-driven /Io/ switches, which disconnect invalidates.
+        "/Io/FullChargeRequested": (
+            _flag(_effective(fields, "requests.full_charge_request"))
+            if ready
+            else None
+        ),
+        "/Diagnostics/Heating/HeatRequest": _flag(
+            _effective(fields, "requests.request_heat")
+        ),
+        # Wire identity straight from the pack (0x500), so the firmware and
+        # boot versions can be read from the GUI or VRM without a candump.
+        "/Diagnostics/Deye/FirmwareMarker": _effective(
+            fields, "identity.pack_firmware_marker"
+        ),
+        "/Diagnostics/Deye/BootVersion": _effective(
+            fields, "identity.boot_version"
+        ),
+        # The human-readable condition list for the whole bank; the raw
+        # per-table words stay available in the alarms.* fields.
+        "/Diagnostics/Deye/ActiveConditions": (
+            ", ".join(active_conditions)
+            if ready and isinstance(active_conditions, list)
+            else None
+        ),
     }
     paths["/Diagnostics/Bank/PackCount"] = pack_count
     paths["/Diagnostics/Bank/PacksOnline"] = len(_effective(fields, "bank.packs_online") or ())
@@ -241,6 +271,13 @@ PACK_PATH_FIELDS: tuple[tuple[str, str], ...] = (
     ("/Diagnostics/Pack/{n}/AllowableDischargeCurrent", "pack.maximum_allowable_discharge_current"),
     ("/Diagnostics/Pack/{n}/MaxCellVoltage", "cells.max_voltage_200"),
     ("/Diagnostics/Pack/{n}/MinCellVoltage", "cells.min_voltage_200"),
+    ("/Diagnostics/Pack/{n}/BalanceMask", "cells.balance_mask"),
+    ("/Diagnostics/Pack/{n}/HeatingFilmTemperature", "pack.heating_film_temperature"),
+    ("/Diagnostics/Pack/{n}/FirmwareMarker", "identity.pack_firmware_marker"),
+    ("/Diagnostics/Pack/{n}/BootVersion", "identity.boot_version"),
+    ("/Diagnostics/Pack/{n}/OperationMode", "system.operation_mode"),
+    ("/Diagnostics/Pack/{n}/FaultLevel", "system.fault_level"),
+    ("/Diagnostics/Pack/{n}/CycleCount", "battery.cycle_count"),
 )
 
 
@@ -253,10 +290,16 @@ class _PackSlot:
     online: str
     charge_mos: str
     discharge_mos: str
+    precharge_mos: str
+    heater_mos: str
+    conditions: str
     prefix: str
     raw_flags: str
     charge_closed: str
     discharge_closed: str
+    precharge_closed: str
+    heater_closed: str
+    conditions_field: str
     unused: dict[str, None]
 
 
@@ -269,18 +312,28 @@ def _pack_slot(pack: int) -> _PackSlot:
     online = f"/Diagnostics/Pack/{pack}/Online"
     charge_mos = f"/Diagnostics/Pack/{pack}/ChargeMosClosed"
     discharge_mos = f"/Diagnostics/Pack/{pack}/DischargeMosClosed"
+    precharge_mos = f"/Diagnostics/Pack/{pack}/PrechargeMosClosed"
+    heater_mos = f"/Diagnostics/Pack/{pack}/HeaterMosClosed"
+    conditions = f"/Diagnostics/Pack/{pack}/ActiveConditions"
     return _PackSlot(
         values=values,
         serial=serial,
         online=online,
         charge_mos=charge_mos,
         discharge_mos=discharge_mos,
+        precharge_mos=precharge_mos,
+        heater_mos=heater_mos,
+        conditions=conditions,
         prefix=pack_field_name(pack, ""),
         raw_flags=pack_field_name(pack, "mos.raw_flags"),
         charge_closed=pack_field_name(pack, "mos.charge_closed"),
         discharge_closed=pack_field_name(pack, "mos.discharge_closed"),
+        precharge_closed=pack_field_name(pack, "mos.precharge_closed"),
+        heater_closed=pack_field_name(pack, "mos.heater_closed"),
+        conditions_field=pack_field_name(pack, "pack.active_v33_conditions"),
         unused=dict.fromkeys(
-            [path for path, _ in values] + [serial, online, charge_mos, discharge_mos]
+            [path for path, _ in values]
+            + [serial, online, charge_mos, discharge_mos, precharge_mos, heater_mos, conditions]
         ),
     )
 
@@ -325,6 +378,14 @@ def pack_paths(fields: dict[str, Any], *, ready: bool = True) -> dict[str, Any]:
         paths[slot.online] = int(online) if ready and pack in seen else None
         paths[slot.charge_mos] = _flag(value(slot.charge_closed))
         paths[slot.discharge_mos] = _flag(value(slot.discharge_closed))
+        paths[slot.precharge_mos] = _flag(value(slot.precharge_closed))
+        paths[slot.heater_mos] = _flag(value(slot.heater_closed))
+        # Same treatment as the bank-level pair: an empty list is a healthy
+        # pack and publishes as "", which stays distinct from None.
+        conditions = value(slot.conditions_field)
+        paths[slot.conditions] = (
+            ", ".join(conditions) if isinstance(conditions, list) else None
+        )
     return paths
 
 
