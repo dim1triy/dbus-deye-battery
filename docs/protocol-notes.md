@@ -181,6 +181,12 @@ be recovered, and a bank of six or more packs on this firmware would put
 `0x755` on the bank's `0x355` and `0x705` on the PCS's own `0x305`, which no
 driver can undo.
 
+On a healthy bank the PCS's own frames are constant: `0x305` carries eight
+zero bytes and `0x307` reads `12345678` + ASCII `VIC`. A 15.5 h per-pack
+capture saw no other id outside the documented sets, so the frames decode to
+nothing and confuse nothing — the collision hazard above is the only reason
+they are worth remembering.
+
 ## Open: cell manufacturer code `0x1C`
 
 **Unknown.** `0x35E` byte 5 reads `0x1C` (28) on every frame captured — 337
@@ -222,6 +228,31 @@ A curated excerpt of these captures — every pair above, a balancing episode
 `tests/data/deye-se-f5p-0x400-modes.log` and is asserted by
 `tests/test_analyze_0x400.py`, so the table is reproducible from the
 repository alone, without the preserved multi-hour files.
+
+A second capture (2026-11-30 .. 2026-12-01, 15.5 h, unfiltered, both packs,
+`tools/analyze-perpack.py`) extends the table to pack 2: the same dominants
+hold for it — charge/15, discharge/9, standstill/3 — so the band structure
+is now verified on both packs of the bank. Two additions from the same
+capture:
+
+- **Substate 18 is real wire traffic.** Pack 2 emitted
+  `standstill/substate-18` (0x12 on the wire) for 776 frames — the same
+  value as the old loose observation, which now has a live sibling. The
+  episodes ran at 1 s cadence, mode byte was standstill throughout, the
+  balance mask was zero in every such frame, pack 1 never showed the
+  value, and all of it fell in the first ~20 minutes of the 15.5 h
+  capture — a transient state, not a steady one. It remains outside the
+  six-per-band structure and is recorded, not mapped.
+- **The balance mask byte order is settled.** Pack 2's balancing masks
+  (union 0x4403, cells 1/2/11/15) are not palindromic, unlike pack 1's
+  0x2222 — the little-endian bit reading of `cells.balance_mask` is now
+  evidenced beyond the palindrome coincidence.
+
+A curated excerpt of the per-pack capture — family pairs, the substate-18
+episode, both packs' balance masks, the constant PCS frames — ships as
+`tests/data/deye-se-f5p2-perpack-pairs.log` (serial halves 0x600/0x650
+deliberately excluded: local-only identifiers) and is asserted by
+`tests/test_analyze_perpack.py`.
 
 Still unknown: what the app's "System Status / Sub-status" numbers read for
 each wire value. The single earlier sample (`0x12` on the wire, app showed
