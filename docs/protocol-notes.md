@@ -204,7 +204,7 @@ cells an SE-F12-C contains. Until then it stays a numeric diagnostic.
 
 ## Partially resolved: `0x400` system status enumeration
 
-The mode↔substate mapping is now observation-backed. `system.substate_raw`
+The mode<->substate mapping is now observation-backed. `system.substate_raw`
 stays published as an opaque number and is never used as a control input.
 
 A 34-hour preserved capture (2026-11-28 .. 2026-11-30, 132,981 frames of
@@ -213,9 +213,9 @@ the decoded mode:
 
 | mode (decoded) | dominant substate | other substates seen under that mode |
 |---|---|---|
-| standstill | **3** (61938 of 64538 frames) | 1, 2, 7, 8, 9, 15 (each ≤ 1500) |
-| discharge | **9** (37810 of 40410) | 1, 2, 3, 7, 8 (each ≤ 1500) |
-| charge | **15** (28450 of 28545) | 1, 3, 13, 14 (each ≤ 31) |
+| standstill | **3** (61938 of 64538 frames) | 1, 2, 7, 8, 9, 15 (each <= 1500) |
+| discharge | **9** (37810 of 40410) | 1, 2, 3, 7, 8 (each <= 1500) |
+| charge | **15** (28450 of 28545) | 1, 3, 13, 14 (each <= 31) |
 
 The transitional substates climb towards the steady-state value of the mode
 they appear under (1→2→3, 7→8→9, 13→14→15) and the three audiences sit six
