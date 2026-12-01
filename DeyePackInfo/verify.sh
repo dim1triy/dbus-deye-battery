@@ -141,6 +141,7 @@ if [ $seen -ge 2 ]; then
     note "cross-pack mirror, pack 1 vs pack 2 (/Battery/{n}, 0x150 family;"
     note "Voltage is a shared parallel node — identical is EXPECTED there):"
     same_ind=0
+    v1=$(val "/Battery/1/Voltage"); v2=$(val "/Battery/2/Voltage")
     for f in Voltage Current Soc Temperature; do
         a=$(val "/Battery/1/$f"); b=$(val "/Battery/2/$f")
         if [ "$a" = "-" ] || [ "$b" = "-" ]; then
@@ -155,6 +156,10 @@ if [ $seen -ge 2 ]; then
         fi
         line "  $f [$m]" "pack1=$a  pack2=$b"
     done
+    dv=$(awk -v a="$v1" -v b="$v2" 'BEGIN { d = a - b; if (d < 0) d = -d; printf "%.2f", d }')
+    if awk -v d="$dv" 'BEGIN { exit !(d > 0.5) }'; then
+        warn "pack |V1-V2| = ${dv} V on a shared parallel node - one pack is isolated (charge MOS open) or its mirror is stale; check MOS states and bus current"
+    fi
     if [ $same_ind -ge 3 ]; then
         warn "Current/Soc/Temperature all identical between online packs — cross-pack copy signature; re-test and compare AllowableChargeCurrent"
     else
