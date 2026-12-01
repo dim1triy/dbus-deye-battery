@@ -232,8 +232,11 @@ repository alone, without the preserved multi-hour files.
 A second capture (2026-11-30 .. 2026-12-01, 15.5 h, unfiltered, both packs,
 `tools/analyze-perpack.py`) extends the table to pack 2: the same dominants
 hold for it — charge/15, discharge/9, standstill/3 — so the band structure
-is now verified on both packs of the bank. Two additions from the same
-capture:
+is now verified on both packs of the bank. The source bank of both captures
+reports software word `0x03E0` in `0x363` (firmware marker `E003`, boot
+`V1.0E` on both packs) — a word not seen in the earlier shifted-id captures
+(`0x02E0`/`0x01E0`), so the observations above are from that firmware.
+Two additions from the same capture:
 
 - **Substate 18 is real wire traffic.** Pack 2 emitted
   `standstill/substate-18` (0x12 on the wire) for 776 frames — the same
