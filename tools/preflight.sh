@@ -22,7 +22,7 @@ mode=${1:-all}
 check_shell() {
     echo "== shell syntax"
     found=0
-    for file in $(find "$root/install" "$root/tools" "$root/tests" -type f \
+    for file in $(find "$root/install" "$root/tools" "$root/tests" "$root/DeyePackInfo" -type f \
         ! -path '*/__pycache__/*' | sort); do
         head -n 1 "$file" | grep -q '^#!/bin/sh' || continue
         sh -n "$file"
