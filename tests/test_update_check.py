@@ -198,9 +198,57 @@ def test_an_unreadable_log_warns_instead_of_passing(tmp_path):
     assert "is not readable" in finished.stdout
 
 
-def test_a_failed_handoff_points_at_the_handoff_tool(tmp_path):
+def test_tx_armed_and_owned_passes(tmp_path):
     _device(
         tmp_path,
+        values=VALUES
+        + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Owner=1\n"
+        + "/Diagnostics/CanTx/PairsSent=42\n",
+        can_tx=True,
+    )
+    finished = _run(tmp_path)
+    assert finished.returncode == 0, finished.stdout
+    assert "owns the keepalive" in finished.stdout
+
+
+def test_tx_armed_while_the_stock_driver_owns_the_bus_warns(tmp_path):
+    _device(
+        tmp_path,
+        values=VALUES
+        + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Owner=0\n"
+        + "/Diagnostics/CanTx/StockDriverRunning=1\n",
+        can_tx=True,
+    )
+    finished = _run(tmp_path)
+    assert finished.returncode == 0, finished.stdout
+    assert "can-bus-bms still owns the bus" in finished.stdout
+
+
+def test_a_failed_handoff_is_history_when_the_driver_owns_the_bus_now(tmp_path):
+    # The boot-handoff log has no timestamps: a failure there is only news when
+    # the live CanTx state says the driver does not own the bus.
+    _device(
+        tmp_path,
+        values=VALUES
+        + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Owner=1\n",
+        handoff="no VE.Bus service found on D-Bus; set VEBUS_SERVICE in /data/deye-virtual-battery/config\n",
+        can_tx=True,
+    )
+    finished = _run(tmp_path)
+    assert finished.returncode == 0, finished.stdout
+    assert "stale log line" in finished.stdout
+    assert "handoff failed at boot" not in finished.stdout
+
+
+def test_a_failed_handoff_without_ownership_points_at_the_handoff_tool(tmp_path):
+    _device(
+        tmp_path,
+        values=VALUES
+        + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Owner=0\n",
         handoff="no VE.Bus service found on D-Bus; set VEBUS_SERVICE in /data/deye-virtual-battery/config\n",
         can_tx=True,
     )

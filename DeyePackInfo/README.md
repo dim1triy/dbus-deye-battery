@@ -117,9 +117,11 @@ run. A Venus update reboots the GX, and VE.Bus keeps its last BMS limits for
 | `'ip' not available` | the check could not run | ignore, or install/confirm `ip` |
 | `driver log not found` / `not readable` | run as a user that cannot read `/data/log` | run as root; check the service writes its log |
 | `error-ish lines` | any traceback/error in the log | read them before rolling back; a repeating traceback is a rollback |
-| `handoff could not find VE.Bus` | CAN TX ownership was not taken at boot | wait for the vebus service, then run `service/handoff-can-owner` (recipe below) |
-| `handoff refused` / `handoff failed` | the driver was not ready to take TX ownership | restart the driver, then run `service/handoff-can-owner` again |
-| `CAN TX is armed but no boot-handoff log` | the marker exists, the handoff never ran | run `service/handoff-can-owner` |
+| `CAN TX is armed but can-bus-bms still owns the bus` | the stock driver still transmits; this driver is armed and cannot take over | run `service/handoff-can-owner` (recipe below) |
+| `CAN TX is armed but the driver does not own the bus` | armed, but ownership was never granted (or was lost) | run `service/handoff-can-owner`; if it refuses, see below |
+| `handoff failed at boot and the driver still does not own the bus` | the boot handoff did not take ownership and the live state agrees | run `service/handoff-can-owner` |
+| `last boot handoff failed, but the driver owns the bus now` | the log line is history: ownership is live and correct | nothing — rerun after the next reboot if it changes |
+| `CAN TX is armed but no boot-handoff log exists` | the marker exists, the handoff never ran | run `service/handoff-can-owner` |
 | `/data has only … KB free` | no room for rollback copies and logs | delete old `.backup-src-*` / `.backup-service-*` |
 | `unknown argument` (exit 2) | a typo in the flags | run without arguments, or `-h` |
 
@@ -175,9 +177,12 @@ ip link set "$IFACE" up
 
 **CAN TX ownership was not taken**
 
-`handoff-can-owner` runs only from `/data/rc.local` at boot: restarting the
-driver does not re-run it (the driver only polls the `can-tx-enabled`
-marker). Once the VE.Bus service is on D-Bus:
+The live state is on D-Bus (`/Diagnostics/CanTx/Armed`, `Owner`,
+`StockDriverRunning`, `PairsSent`); the boot-handoff log is history without
+timestamps, so the script only treats a failure there as news when `Owner`
+is 0. `handoff-can-owner` runs only from `/data/rc.local` at boot:
+restarting the driver does not re-run it (the driver only polls the
+`can-tx-enabled` marker). Once the VE.Bus service is on D-Bus:
 
 ```sh
 dbus -y | grep vebus

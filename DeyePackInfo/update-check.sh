@@ -202,9 +202,28 @@ if command -v ip >/dev/null 2>&1; then
 else
     warn "'ip' not available - CAN interface check skipped"
 fi
-if [ -f "$DRIVER/can-tx-enabled" ]; then
-    info "CAN TX ownership armed (can-tx-enabled present)"
-fi
+# CAN TX ownership: the driver publishes its own transmitter state, and that
+# is live - unlike the boot-handoff log, which is history (see section 5).
+feature=$(val /Diagnostics/CanTx/FeatureEnabled)
+owner=$(val /Diagnostics/CanTx/Owner)
+stock=$(val /Diagnostics/CanTx/StockDriverRunning)
+pairs=$(val /Diagnostics/CanTx/PairsSent)
+case $feature in
+    1)
+        case $owner in
+            1) pass "CAN TX: the driver owns the keepalive (pairs sent: ${pairs:-?})" ;;
+            0)
+                if [ "$stock" = "1" ]; then
+                    warn "CAN TX is armed but can-bus-bms still owns the bus - run $DRIVER/service/handoff-can-owner"
+                else
+                    warn "CAN TX is armed but the driver does not own the bus (pairs sent: ${pairs:-?}) - run $DRIVER/service/handoff-can-owner"
+                fi ;;
+            *) info "CAN TX: ownership not published" ;;
+        esac ;;
+    0) info "CAN TX: not enabled - this driver sends no keepalive" ;;
+    -) info "CAN TX: state not published (no CanTx diagnostics on this build)" ;;
+    *) info "CAN TX: FeatureEnabled=$feature" ;;
+esac
 
 sec "5. Logs"
 if [ -r "$LOG" ]; then
@@ -219,20 +238,24 @@ elif [ -e "$LOG" ]; then
 else
     warn "driver log not found: $LOG"
 fi
+# The boot-handoff log is append-only history: rc.local runs the handoff once
+# per boot and nothing timestamps its lines, so a failure there is only news
+# when the live state above says the driver does not own the bus.
 if [ -r "$HANDOFF" ]; then
     last=$(grep -v '^[[:space:]]*$' "$HANDOFF" 2>/dev/null | tail -n 1)
     case $last in
-        *"handoff complete"*)        pass "CAN TX handoff completed: $last" ;;
-        *"no VE.Bus service found"*) warn "handoff could not find VE.Bus: run $DRIVER/service/handoff-can-owner once it is on D-Bus" ;;
-        *"handoff refused"*)         warn "handoff refused: ${last#*refused: }" ;;
-        *"handoff failed"*)          warn "handoff failed: restart the driver and run $DRIVER/service/handoff-can-owner" ;;
-        "")                          info "handoff log is empty" ;;
-        *)                           info "handoff: $last" ;;
+        *"handoff complete"*) info "last boot handoff: complete" ;;
+        *"no VE.Bus service found"*|*"handoff refused"*|*"handoff failed"*)
+            case ${feature:-}:${owner:-} in
+                1:1) info "last boot handoff failed, but the driver owns the bus now (stale log line): $last" ;;
+                1:0) warn "handoff failed at boot and the driver still does not own the bus: run $DRIVER/service/handoff-can-owner" ;;
+                *)   info "last boot handoff: $last" ;;
+            esac ;;
+        "") info "handoff log is empty" ;;
+        *) info "handoff: $last" ;;
     esac
-elif [ -f "$DRIVER/can-tx-enabled" ]; then
-    warn "CAN TX is armed but no boot-handoff log exists - run $DRIVER/service/handoff-can-owner"
-else
-    info "CAN TX ownership never armed (no boot-handoff log)"
+elif [ -f "$DRIVER/can-tx-enabled" ] && [ "${feature:-}" = "1" ] && [ "${owner:-}" != "1" ]; then
+    warn "CAN TX is armed but no boot-handoff log exists and the driver does not own the bus - run $DRIVER/service/handoff-can-owner"
 fi
 
 sec "6. Platform"
