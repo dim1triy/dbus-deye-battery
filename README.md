@@ -185,6 +185,27 @@ meter before it goes anywhere near the battery.**
   value.
 - Alarms never move a limit. They are telemetry, not control inputs.
 
+### Charge current taper (knee guard)
+
+The one deliberate downward exception: when the highest cell approaches the
+LFP knee, the published CCL is clamped *below* the BMS request by a ladder
+(default `3.55/3.60/3.63 V -> 8/4/1.5 A`, defined in `PolicyConfig`; there
+is no install-time knob yet). It never invents current - climbing the ladder
+only lowers what the battery asked for - and it is stateless, so an
+interrupted charge window resumes at whatever cap the current cell voltages
+demand. The ladder exists because a ~200 mV intra-pack spread lets the
+runner cell cross the 3.65 V protection threshold during the low-current
+tail of a charge aimed at the fork's own 57.2 V provisional ceiling; the
+ladder has no 0 A rung, because zeroing charge is the job of the 3.65 V stop
+and its alarm. `tests/data/policy/deye-se-f5p2-crossing-window.log` is the
+two-minute window around the observed crossing, thinned to one frame per id
+every 2 s. The ladder skips a pack the bank has already finished (charge MOS
+open) but covers a pack whose own extrema frame is missing with the bank
+frame, and the 3.65 V stop and its alarm stay bank-wide: the taper only
+throttles, it never weakens protection. The state is published as
+`/Diagnostics/ChargeTaper` (1 = clamped) with
+`/Diagnostics/Deye/ChargeTaperCap` beside it.
+
 ---
 
 ## Compatibility and tested scope

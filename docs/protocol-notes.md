@@ -268,6 +268,44 @@ each wire value. The single earlier sample (`0x12` on the wire, app showed
 System Status 2 / Sub-status 3 / Standby) does not fit the 6-per-band
 structure above, so it is kept as a loose observation.
 
+## Charge current taper near the cell knee (knee guard)
+
+**Implemented, evidence-backed.** `system.substate_raw`-style honesty: the
+guard only ever LOWERS what the battery requested. When the highest cell
+approaches the LFP knee, the published CCL is clamped by a ladder (default
+`3.55/3.60/3.63 V -> 8/4/1.5 A`, a `PolicyConfig` field - no install-time
+knob exists yet); below the first rung the BMS request passes untouched,
+and the hard 3.65 V stop + alarm keep their semantics. The ladder has no
+0 A rung on purpose: a taper-induced zero would block charge without the
+stop, the alarm or the blocked-charge CVL, so zeroing stays the stop's job.
+
+Why it exists: a 200 mV intra-pack spread lets the runner cell cross the
+3.65 V protection threshold during the low-current tail of a charge aimed
+at the fork's own 57.2 V provisional ceiling - the site had removed its
+manual 55.6 V DVCC limit, and the vendor's 58.4 V ceiling was never
+reached (observed live: pack 2's top cell read 3.651 V at 22:42:49 UTC on
+2026-11-30 while the BMS's own condition tables stayed zero). A 2-minute
+window around the crossing ships as
+`tests/data/policy/deye-se-f5p2-crossing-window.log`, thinned to one frame
+per id every 2 s, and is replayed by
+`tests/test_charge_taper.py`: at 3.559 V the guard publishes 8 A, at
+3.649 V it holds 1.5 A, at 3.651 V the existing stop and alarm win, and
+once the stop clears the guard re-engages at whatever cap the cells
+demand.
+
+The ladder is stateless - recomputed from the current cell maximum every
+frame - so a charge window truncated by a blackout simply resumes at the
+cap the cell voltages demand.
+
+The guard reads cell extremes per pack and ignores a pack whose charge MOS
+is open (the bank has finished it, so it draws no current). Every other pack
+counts: a pack with an unknown MOS state counts as charging, a pack whose
+own extrema frame is missing is covered by the bank frame, and a pack the
+master counts in `0x364` but this driver has never seen is covered the same
+way. The bank frame stands alone only when no per-pack structure exists. The
+3.65 V stop and `HighCellVoltage` alarm stay BANK-WIDE regardless - the
+taper's narrower view is a throttle, never a weakening of protection.
+
 ## Open: the fifth MOS
 
 **Unknown.** The app shows a `Current Limit MOS Status` alongside pre-charge,
