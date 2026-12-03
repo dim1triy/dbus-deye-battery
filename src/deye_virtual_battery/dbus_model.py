@@ -233,8 +233,9 @@ def build_mock_dbus_model(
         "/Diagnostics/Deye/BootVersion": _effective(
             fields, "identity.boot_version"
         ),
-        # The human-readable condition list for the whole bank; the raw
-        # per-table words stay available in the alarms.* fields.
+        # The human-readable condition list for the whole bank.  It is derived
+        # from the 0x110 condition tables; those raw words are not published as
+        # separate paths.
         "/Diagnostics/Deye/ActiveConditions": (
             ", ".join(active_conditions)
             if ready and isinstance(active_conditions, list)
@@ -262,6 +263,9 @@ def build_mock_dbus_model(
 
 #: Per-pack paths, registered for every possible pack because a Venus service
 #: registers its paths once.  Unused slots stay invalid.
+#: Heating-film temperature the BMS reports when no sensor is fitted.
+HEATING_FILM_NO_SENSOR_C = -40.0
+
 PACK_PATH_FIELDS: tuple[tuple[str, str], ...] = (
     ("/Battery/{n}/Voltage", "diagnostics.voltage_150"),
     ("/Battery/{n}/Current", "diagnostics.current_victron_150"),
@@ -371,8 +375,15 @@ def pack_paths(fields: dict[str, Any], *, ready: bool = True) -> dict[str, Any]:
         def value(name: str) -> Any:
             return _effective(fields, name) if online else None
 
+        film_field = pack_field_name(pack, "pack.heating_film_temperature")
         for path, name in slot.values:
-            paths[path] = value(name)
+            measured = value(name)
+            if name == film_field and measured == HEATING_FILM_NO_SENSOR_C:
+                # The BMS writes -40.0 when no heater sensor is fitted.  That is
+                # unknown, not a measurement, so it publishes as None (the
+                # project rule: None means invalid, never invent a value).
+                measured = None
+            paths[path] = measured
         paths[slot.serial] = serial_number(fields, prefix=slot.prefix) if online else None
         # Invalid for a slot no pack has used; 0 for a pack that went silent.
         paths[slot.online] = int(online) if ready and pack in seen else None

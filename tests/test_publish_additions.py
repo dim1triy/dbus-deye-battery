@@ -124,6 +124,90 @@ def test_firmware_and_boot_mirror_onto_per_pack_paths():
     assert paths["/Diagnostics/Pack/1/FirmwareMarker"] == paths["/Diagnostics/Deye/FirmwareMarker"]
 
 
+def _model_with_frames(*lines: str) -> dict:
+    """Replay the capture, then let several synthetic frames in, in order."""
+    at = _capture_end() + 0.5
+    cache = replay([CAPTURE], 230.0)
+    for offset, line in enumerate(lines):
+        cache.apply(parse_candump_line(f"({at + offset * 0.1:.1f}) can0 {line}"))
+    return build_mock_dbus_model(cache.snapshot(at=at + len(lines) * 0.1 + 0.2))
+
+
+def test_pack_status_is_read_per_pack_not_from_pack_one():
+    # 0x401 is pack 2 (its 0x111 must be fresh first).  Different mode, fault,
+    # cycle and mask than pack 1's capture: an off-by-one in the pack lookup
+    # would publish pack 1's values under pack 2, or the other way round.
+    paths = _model_with_frames(
+        "111#0000000000000031 R",
+        "401#0101020009000200 R",
+    )["paths"]
+
+    assert paths["/Diagnostics/Pack/2/OperationMode"] == "charge"
+    assert paths["/Diagnostics/Pack/2/FaultLevel"] == "minor"
+    assert paths["/Diagnostics/Pack/2/CycleCount"] == 2
+    assert paths["/Diagnostics/Pack/2/BalanceMask"] == 9
+    # Pack 1 keeps what its own capture says: nothing of the 0x401 leaked in.
+    assert paths["/Diagnostics/Pack/1/OperationMode"] == "standstill"
+    assert paths["/Diagnostics/Pack/1/FaultLevel"] == "none"
+    assert paths["/Diagnostics/Pack/1/CycleCount"] == 0
+    assert paths["/Diagnostics/Pack/1/BalanceMask"] == 0
+
+
+def test_pack_identity_is_read_per_pack_not_shifted():
+    # Distinct payloads per pack: a shift in the 0x500 + (pack - 1) lookup
+    # would swap them, which identical payloads could never reveal.
+    paths = _model_with_frames(
+        "111#0000000000000031 R",
+        "500#E003AA56312E3045 R",
+        "501#E004AA56312E3046 R",
+    )["paths"]
+
+    assert paths["/Diagnostics/Pack/1/FirmwareMarker"] == "E003"
+    assert paths["/Diagnostics/Pack/2/FirmwareMarker"] == "E004"
+    assert paths["/Diagnostics/Deye/FirmwareMarker"] == "E003"
+
+
+def test_offline_pack_publishes_none_on_the_new_paths():
+    # 0x110-family staleness is what makes a pack offline; the new per-pack
+    # paths must follow it instead of repeating the last reading.
+    at = _capture_end() + 600.0
+    cache = replay([CAPTURE], 230.0)
+    paths = build_mock_dbus_model(cache.snapshot(at=at))["paths"]
+
+    for path in (
+        "/Diagnostics/Pack/1/OperationMode",
+        "/Diagnostics/Pack/1/FaultLevel",
+        "/Diagnostics/Pack/1/CycleCount",
+        "/Diagnostics/Pack/1/ActiveConditions",
+        "/Diagnostics/Pack/1/FirmwareMarker",
+        "/Diagnostics/Pack/1/BootVersion",
+    ):
+        assert paths[path] is None, path
+
+
+def test_active_conditions_join_uses_a_comma_space():
+    from deye_virtual_battery.dbus_model import pack_paths
+
+    fields = {
+        "packs.1.pack.active_v33_conditions": {
+            "effective_value": ["charge_over_voltage", "cell_over_voltage"],
+        },
+        "packs.1.mos.raw_flags": {"effective_value": 0x31},
+        "bank.packs_seen": {"effective_value": [1]},
+    }
+    paths = pack_paths(fields, ready=True)
+    assert (
+        paths["/Diagnostics/Pack/1/ActiveConditions"]
+        == "charge_over_voltage, cell_over_voltage"
+    )
+
+
+def test_heating_film_no_sensor_sentinel_publishes_none():
+    # The preserved capture carries -40.0, the BMS "no sensor" sentinel.
+    paths = build_mock_dbus_model(replay([CAPTURE], 230.0).snapshot())["paths"]
+    assert paths["/Diagnostics/Pack/1/HeatingFilmTemperature"] is None
+
+
 def test_pack_status_cycles_and_conditions_publish():
     # 0x400 decodes the pack's own status; the slot mirrors it per pack.
     # Byte 0 is the mode, bytes 2-3 are the cycle count (LE), bytes 4-5 the

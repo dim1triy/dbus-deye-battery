@@ -11,6 +11,13 @@
 #   sh DeyePackInfo/gx-info.sh
 set -u
 
+SERVICE=com.victronenergy.battery.deye_lv
+# Follow a renamed service: the installer writes SERVICE_NAME into the config.
+if [ -f /data/deye-virtual-battery/config ]; then
+    . /data/deye-virtual-battery/config
+fi
+SERVICE=${SERVICE_NAME:-$SERVICE}
+
 sec()  { echo; echo "== $1"; }
 line() { printf '  %-26s %s\n' "$1" "$2"; }
 first() {
@@ -48,13 +55,15 @@ svstat /service/* 2>/dev/null | sed 's/^/  /'
 sec "Battery driver (dbus-deye-battery)"
 line "dest root"  "$(ls -d /data/deye-virtual-battery 2>/dev/null)"
 vfile=$(find /data/deye-virtual-battery -maxdepth 4 -name version.py 2>/dev/null | sed -n '1p')
-line "version file" "$(grep -m 1 -E '^__version__|^version' "$vfile" 2>/dev/null)"
-line "dbus version" "$(dbus -y com.victronenergy.battery.deye_lv /Version GetValue 2>/dev/null)"
+line "version file" "$(grep -m 1 -E '^VERSION[[:space:]]*=' "$vfile" 2>/dev/null)"
+# Battery services publish /Mgmt/ProcessVersion (and /FirmwareVersion); there
+# is no /Version path.
+line "dbus version" "$(dbus -y "$SERVICE" /Mgmt/ProcessVersion GetValue 2>/dev/null)"
 line "service"    "$(svstat /service/deye-virtual-battery 2>/dev/null)"
 line "config"     "$(tr '\n' ';' < /data/deye-virtual-battery/config 2>/dev/null)"
-line "dbus svc"   "$(dbus -y com.victronenergy.battery.deye_lv /Connected GetValue 2>/dev/null | sed 's/^/Connected=/')"
-line "packs"      "in bank $(dbus -y com.victronenergy.battery.deye_lv /System/NrOfBatteries GetValue 2>/dev/null), online $(dbus -y com.victronenergy.battery.deye_lv /Diagnostics/Bank/PacksOnline GetValue 2>/dev/null)"
-line "pack1 fw"   "$(dbus -y com.victronenergy.battery.deye_lv /Diagnostics/Pack/1/FirmwareMarker GetValue 2>/dev/null)"
+line "dbus svc"   "$(dbus -y "$SERVICE" /Connected GetValue 2>/dev/null | sed 's/^/Connected=/')"
+line "packs"      "in bank $(dbus -y "$SERVICE" /System/NrOfBatteries GetValue 2>/dev/null), online $(dbus -y "$SERVICE" /Diagnostics/Bank/PacksOnline GetValue 2>/dev/null)"
+line "pack1 fw"   "$(dbus -y "$SERVICE" /Diagnostics/Pack/1/FirmwareMarker GetValue 2>/dev/null)"
 
 sec "GUI plugins (/data/apps)"
 ls -l /data/apps/enabled 2>/dev/null | sed -n '2,10p'

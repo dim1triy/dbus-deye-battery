@@ -207,9 +207,11 @@ cells an SE-F12-C contains. Until then it stays a numeric diagnostic.
 The mode<->substate mapping is now observation-backed. `system.substate_raw`
 stays published as an opaque number and is never used as a control input.
 
-A 34-hour preserved capture (2026-11-28 .. 2026-11-30, 132,981 frames of
-pack 1, analysed with `tools/analyze-0x400.py`) correlated the substate with
-the decoded mode:
+A 34-hour preserved capture (2026-11-28 .. 2026-11-30, pack 1, analysed
+with `tools/analyze-0x400.py`) correlated the substate with the decoded mode.
+The counts below are that file's totals (per-mode frame counts in the table
+sum to 133,493); the master capture is not in the repository, so they cannot
+be recomputed from a checkout:
 
 | mode (decoded) | dominant substate | other substates seen under that mode |
 |---|---|---|
@@ -226,8 +228,9 @@ capture-backed, not contractual.
 A curated excerpt of these captures — every pair above, a balancing episode
 (cells 2/6/10) and the stable cycle counter — ships as
 `tests/data/deye-se-f5p-0x400-modes.log` and is asserted by
-`tests/test_analyze_0x400.py`, so the table is reproducible from the
-repository alone, without the preserved multi-hour files.
+`tests/test_analyze_0x400.py`. The excerpt pins every mode/substate pair in
+the table, so the mapping can be re-derived from the repository alone; the
+counts above come from the unshipped master capture and cannot be.
 
 A second capture (2026-11-30 .. 2026-12-01, 15.5 h, unfiltered, both packs,
 `tools/analyze-perpack.py`) extends the table to pack 2: the same dominants
@@ -246,10 +249,13 @@ Two additions from the same capture:
   value, and all of it fell in the first ~20 minutes of the 15.5 h
   capture — a transient state, not a steady one. It remains outside the
   six-per-band structure and is recorded, not mapped.
-- **The balance mask byte order is settled.** Pack 2's balancing masks
-  (union 0x4403, cells 1/2/11/15) are not palindromic, unlike pack 1's
-  0x2222 — the little-endian bit reading of `cells.balance_mask` is now
-  evidenced beyond the palindrome coincidence.
+- **The balance mask byte order is narrowed to little-endian.** Pack 2's
+  balancing masks (union 0x4403, cells 1/2/11/15) are not palindromic, unlike
+  pack 1's 0x2222, so a little-endian and a big-endian reading of
+  `cells.balance_mask` differ for this pack. That bounds the order to "LE
+  unless BE"; proving which one is right still needs an external ground
+  truth (which cells the app actually shows shunting). The tests and the
+  decoder follow the little-endian reading.
 
 A curated excerpt of the per-pack capture — family pairs, the substate-18
 episode, both packs' balance masks, the constant PCS frames — ships as

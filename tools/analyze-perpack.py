@@ -7,10 +7,12 @@ frame of every id. For each family in PER_PACK_BASE_IDS it answers, from raw
 wire data, the question the dbus layer cannot: do pack 2's frames carry
 their own payloads, or a mirror of pack 1's broadcast?
 
-- per-family payload pairing: every pack>=2 frame is compared with the most
-  recent pack 1 frame of the same family (the packs broadcast in lockstep,
-  so the last value is the correct partner);
-- set overlap: payloads seen from pack 2 but never from pack 1;
+- per-family payload pairing: every pack>=2 frame is compared both with the
+  most recent pack 1 frame of the same family (the packs broadcast in
+  lockstep, so the last value is the correct partner) and with the set of
+  every pack 1 payload seen so far (a slow-moving family can repeat an old
+  value); the two counts are reported separately so neither hides the other;
+- set overlap: how many distinct payloads pack 2 sent that pack 1 never did;
 - the 0x400 family additionally gets per-pack mode/substate histograms,
   cycle counters and balance-mask histories (pack 2's substate bands and
   balancing episodes have never been verified before);
@@ -46,6 +48,9 @@ BANK_IDS = {
 }
 MAX_DISTINCT = 1000
 MAX_EXAMPLES = 3
+#: Serial halves: their payloads are device identifiers, so they are counted
+#: but never printed as base64/hex examples.
+SERIAL_BASES = frozenset({0x600, 0x650})
 
 
 def all_frames(paths: list[str]):
@@ -88,6 +93,7 @@ def analyze(paths: list[str]) -> dict:
             "packs": Counter(),
             "last_pack1": None,
             "same_as_pack1": 0,
+            "same_as_latest": 0,
             "differ_from_pack1": 0,
             "pack1_payloads": set(),
             "pack2_unique": set(),
@@ -116,20 +122,23 @@ def analyze(paths: list[str]) -> dict:
                 if len(state["pack1_payloads"]) < MAX_DISTINCT:
                     state["pack1_payloads"].add(payload)
             else:
+                # Two separate questions, reported separately: is this frame
+                # equal to the frame pack 1 sent just before it, and was this
+                # payload ever sent by pack 1 at all?
+                if state["last_pack1"] is not None:
+                    if payload == state["last_pack1"]:
+                        state["same_as_latest"] += 1
                 if payload in state["pack1_payloads"]:
                     state["same_as_pack1"] += 1
                 elif state["last_pack1"] is not None:
-                    if payload == state["last_pack1"]:
-                        state["same_as_pack1"] += 1
-                    else:
-                        state["differ_from_pack1"] += 1
-                        if len(state["examples"]) < MAX_EXAMPLES:
-                            state["examples"].append(
-                                (ts, state["last_pack1"].hex().upper(),
-                                 payload.hex().upper())
-                            )
-                    if len(state["pack2_unique"]) < MAX_DISTINCT:
-                        state["pack2_unique"].add(payload)
+                    state["differ_from_pack1"] += 1
+                    if base not in SERIAL_BASES and len(state["examples"]) < MAX_EXAMPLES:
+                        state["examples"].append(
+                            (ts, state["last_pack1"].hex().upper(),
+                             payload.hex().upper())
+                        )
+                if len(state["pack2_unique"]) < MAX_DISTINCT:
+                    state["pack2_unique"].add(payload)
             if base == 0x400:
                 mode_substate[pack][(MODES.get(payload[0], f"unknown-{payload[0]}"),
                                      int.from_bytes(payload[6:8], "little"))] += 1
@@ -137,8 +146,10 @@ def analyze(paths: list[str]) -> dict:
                 cycles_last[pack] = cycles
                 mask = int.from_bytes(payload[4:6], "little")
                 balance_counts[pack][mask] += 1
+                # Materialise the entry even when the mask is zero, so a pack
+                # that never balanced still appears in the union report.
+                balance_union[pack] = balance_union[pack] | mask
                 if mask:
-                    balance_union[pack] |= mask
                     for bit in range(16):
                         if mask & (1 << bit) and bit + 1 not in balance_first[pack]:
                             balance_first[pack][bit + 1] = ts
@@ -148,7 +159,6 @@ def analyze(paths: list[str]) -> dict:
             if digits in counter or len(counter) < MAX_DISTINCT:
                 counter[digits] += 1
 
-    span = None
     return {
         "total_frames": total,
         "ids": {f"0x{can_id:03X}": count for can_id, count in sorted(ids.items())},
@@ -156,7 +166,9 @@ def analyze(paths: list[str]) -> dict:
             f"0x{base:03X}": {
                 "packs": dict(state["packs"]),
                 "pack2_frames_equal_to_a_pack1_payload": state["same_as_pack1"],
+                "pack2_frames_equal_to_the_latest_pack1_frame": state["same_as_latest"],
                 "pack2_frames_differing": state["differ_from_pack1"],
+                "distinct_pack2_payloads": len(state["pack2_unique"]),
                 "diff_examples": [
                     {"at": ts, "pack1": a, "pack2": b} for ts, a, b in state["examples"]
                 ],
@@ -200,8 +212,11 @@ def render(report: dict) -> str:
         packs = state["packs"]
         if not packs:
             continue
-        lines.append(f"  {key}: packs {packs}  equal {state['pack2_frames_equal_to_a_pack1_payload']}"
-                     f"  differ {state['pack2_frames_differing']}")
+        lines.append(f"  {key}: packs {packs}"
+                     f"  equal-latest {state['pack2_frames_equal_to_the_latest_pack1_frame']}"
+                     f"  equal-ever {state['pack2_frames_equal_to_a_pack1_payload']}"
+                     f"  differ {state['pack2_frames_differing']}"
+                     f"  pack2-distinct {state['distinct_pack2_payloads']}")
         for example in state["diff_examples"]:
             lines.append(f"      diff @{example['at']:.1f}: pack1 {example['pack1']}"
                          f"  pack2 {example['pack2']}")
@@ -214,7 +229,8 @@ def render(report: dict) -> str:
     lines.append(f"  cycles last: {report['cycles_last_per_pack']}")
     lines.append("balance masks per pack (top 5):")
     for pack, histogram in report["balance_mask_top_per_pack"].items():
-        lines.append(f"  pack {pack}: {histogram}  union {report['balance_union_per_pack'][pack]}")
+        union = report["balance_union_per_pack"].get(pack, "0x0000")
+        lines.append(f"  pack {pack}: {histogram}  union {union}")
         if report["balance_cells_first_seen"].get(pack):
             lines.append(f"    cells first balancing: {report['balance_cells_first_seen'][pack]}")
     lines.append("")

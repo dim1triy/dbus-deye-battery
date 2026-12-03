@@ -55,6 +55,34 @@ def test_pairing_counts_equal_and_differ(tmp_path):
     assert example["pack2"] == "110243005F03E803"
 
 
+def test_render_survives_a_pack_that_never_balanced(tmp_path):
+    # A healthy capture with no balancing episode is the common case; the
+    # union report must still have an entry for every pack.
+    captures = _write(
+        tmp_path,
+        "(1.0) can0 400#0000000000000300",
+        "(2.0) can0 401#0000000000000300",
+    )
+    report = analyze(captures)
+    text = analyze_perpack.render(report)
+    assert "pack 1" in text and "pack 2" in text
+    assert "union 0x0000" in text
+
+
+def test_latest_and_ever_metrics_are_reported_separately(tmp_path):
+    captures = _write(
+        tmp_path,
+        "(1.0) can0 150#110234006103E803",   # pack 1, payload A
+        "(1.1) can0 151#110234006103E803",   # pack 2, latest -> equal
+        "(2.0) can0 150#11022B006103E803",   # pack 1, payload B
+        "(2.1) can0 151#110234006103E803",   # pack 2, payload A again
+    )
+    family = analyze(captures)["families"]["0x150"]
+    assert family["pack2_frames_equal_to_the_latest_pack1_frame"] == 1
+    assert family["pack2_frames_equal_to_a_pack1_payload"] == 2
+    assert family["pack2_frames_differing"] == 0
+
+
 def test_real_fixture_pairs_and_balance():
     report = analyze([str(FIXTURE)])
 

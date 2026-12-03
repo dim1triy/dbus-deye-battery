@@ -10,7 +10,8 @@ The Deye V3.3 spec defines the 0x400 sub-state but does not say what its
 values mean; this tool exists to derive that mapping from live traffic.  It
 also watches the cycle counter across the capture (it should never decrease
 outside an app reset) and the balance mask (bits set are cell numbers under
-little-endian register reads, which the preserved baseline confirmed).
+little-endian register reads, which the preserved baseline supports but does
+not prove).
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import gzip
-from pathlib import Path
 import re
 import sys
 
@@ -58,7 +58,7 @@ def frames(paths: list[str]):
                     digits = compact
                 else:
                     digits = (match.group("spaced") or "").replace(" ", "")
-                digits = digits.rstrip("R")
+                digits = digits.rstrip("RT")
                 if len(digits) != 16:
                     continue
                 try:
@@ -139,8 +139,17 @@ def summarize(stream) -> dict:
 
 
 def render(report: dict) -> str:
+    if not report["total_frames"]:
+        # No 0x400-family frame at all.  A shifted-id bank sends this family
+        # 0x400 lower (0x400 -> 0x000), which the driver's id_layout reads but
+        # this tool does not; say so instead of crashing on a None timestamp.
+        return """frames: 0
+no 0x400-family frames in the input.
+A bank with the shifted id layout (bit 10 cleared) sends this
+family as 0x000.., so check the capture with analyze-perpack.py
+or read it through the driver's shifted-id path."""
     lines: list[str] = []
-    span = report["last_timestamp"] - report["first_timestamp"] if report["total_frames"] else 0
+    span = report["last_timestamp"] - report["first_timestamp"]
     lines.append(f"frames: {report['total_frames']} over {span / 3600:.2f} h")
     lines.append(f"time range: {report['first_timestamp']:.1f} .. {report['last_timestamp']:.1f}")
     lines.append(f"packs: {report['packs']}")

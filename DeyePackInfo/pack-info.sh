@@ -14,8 +14,12 @@
 set -u
 
 SERVICE=com.victronenergy.battery.deye_lv
-# The service name can be overridden in the driver config; honour it.
-[ -f /data/deye-virtual-battery/config ] && . /data/deye-virtual-battery/config
+# The installer writes SERVICE_NAME (not SERVICE) into the config: read it and
+# use it, otherwise a renamed service would be queried and every row print "-".
+if [ -f /data/deye-virtual-battery/config ]; then
+    . /data/deye-virtual-battery/config
+fi
+SERVICE=${SERVICE_NAME:-$SERVICE}
 
 MAX_PACKS=32
 
@@ -56,11 +60,6 @@ row "packs in bank" "$(val /System/NrOfBatteries)"
 row "packs online" "$(val /Diagnostics/Bank/PacksOnline)"
 row "bank alarms" "$(val /Diagnostics/Deye/ActiveConditions)"
 echo
-
-packs=$(val /System/NrOfBatteries)
-case $packs in
-    ""|-) packs=1 ;;
-esac
 
 printed=0
 pack=1

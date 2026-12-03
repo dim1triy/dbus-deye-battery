@@ -23,8 +23,8 @@ Notes on the data itself:
 - D-Bus prints `[]` for invalid values and raises a traceback for paths
   that are not exported — the scripts treat both as "no data" and skip the
   slot, they never invent values.
-- `HeatingFilmTemperature -40.0` is the BMS "no sensor" sentinel, not a
-  real reading.
+- `HeatingFilmTemperature` publishes `None` when the BMS reports the -40.0
+  "no sensor" sentinel: the driver never publishes a sentinel as a reading.
 - Per-pack `Voltage/Current/Soc/Temperature` live under `/Battery/<n>/...`;
   the `/Diagnostics/Pack/<n>/...` family carries the diagnostics fields.
   Cell ID paths do not exist: the Deye extrema frames carry voltages but
@@ -32,8 +32,11 @@ Notes on the data itself:
 
 ## `verify.sh` — acceptance check of a live install
 
-One-shot read-only verification of a running test build. Exit code = the
-number of failed checks, so it can be chained from other scripts.
+One-shot verification of a running test build: it reads D-Bus and writes
+exactly one snapshot file under `${TMPDIR:-/tmp}` (cycle-count history).
+Exit code = the number of failed checks, so it can be chained from other
+scripts. It follows `SERVICE_NAME` from `/data/deye-virtual-battery/config`;
+the VE.Bus service is probed, or set `VEBUS_SERVICE` to pin it.
 
 ```sh
 sh DeyePackInfo/verify.sh
@@ -53,9 +56,9 @@ Sections:
 3. Cross-checks — driver DC bus voltage vs the VE.Bus service reading
    (verbose dbus floats like `value = 52.98 V` are normalized), pack cell
    extremes inside the bank envelope.
-4. Cycle-count monotonicity — a snapshot in `/tmp` is compared between
-   runs (slow growth is normal; a jump needs a look).
-5. Side-effect integrity — GUI service still up, plugin manifest state.
+4. Cycle-count progress — a snapshot in `${TMPDIR:-/tmp}` is compared
+   between runs: a decrease fails the run, slow growth is informational.
+5. Side-effect integrity — the GUI service is still up.
 
 Final line: `VERIFY: <N> failed, <M> warnings` and, on zero failures,
 `LIVE-SYSTEM VERDICT: GREEN`. The repository test suite (pytest) still

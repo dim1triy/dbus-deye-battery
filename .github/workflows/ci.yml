@@ -28,7 +28,10 @@ jobs:
       - name: Install the sandbox the installer tests run in
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap dash
+          # busybox backs the console-tool parse contract in
+          # tests/test_console_tools.py; without it that test skips, and the
+          # GX's /bin/sh is busybox ash.
+          sudo apt-get install -y bubblewrap dash busybox
           # Ubuntu 24.04 restricts unprivileged user namespaces by default,
           # which is what the sandbox is built out of.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

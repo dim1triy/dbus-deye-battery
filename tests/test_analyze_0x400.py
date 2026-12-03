@@ -71,6 +71,24 @@ def test_fault_levels_are_named(tmp_path):
     assert report["fault_counts"] == {"minor": 1, "major": 1}
 
 
+def test_render_handles_a_capture_without_0x400(tmp_path):
+    # A shifted-id bank sends this family as 0x000.., so "no 0x400 frames" is
+    # a normal input, not a crash.
+    captures = _write(tmp_path, OTHER_ID, GARBAGE)
+    report = summarize(frames(captures))
+    text = analyze.render(report)
+    assert text.startswith("frames: 0")
+    assert "shifted id layout" in text
+
+
+def test_render_reports_a_normal_capture(tmp_path):
+    captures = _write(tmp_path, SPACED, COMPACT)
+    text = analyze.render(summarize(frames(captures)))
+    assert "frames: 2 over" in text
+    assert "charge/substate-3" in text
+    assert "0x0005" in text
+
+
 def test_real_excerpt_backs_the_protocol_notes_table():
     report = summarize(frames([str(REAL)]))
     counts = report["mode_substate_counts"]

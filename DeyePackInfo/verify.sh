@@ -1,21 +1,39 @@
 #!/bin/sh
 # Acceptance verification for the installed dbus-deye-battery test build.
 #
-# Read-only; covers the verification plan: service health, the D-Bus
-# acceptance list, cross-checks against the VE.Bus service and bank
-# aggregates, cycle-count monotonicity across runs, and side-effect
-# integrity (gui untouched, plugin files in place).  Run on the GX:
+# Read-only except for one snapshot file under ${TMPDIR:-/tmp}; covers the
+# verification plan: service health, the D-Bus acceptance list, cross-checks
+# against the VE.Bus service and bank aggregates, cycle-count progress across
+# runs, and that the GUI service survived.  Run on the GX:
 #
-#   sh /data/tmp/deye-plugins/DeyePackInfo/verify.sh
+#   sh DeyePackInfo/verify.sh
 #
 # The full pytest suite still has to run from a PC (see the final note);
 # this script verifies the LIVE system.  Busybox-safe.
 set -u
 
 SERVICE=com.victronenergy.battery.deye_lv
-VEBUS=com.victronenergy.vebus.ttyS3
-PREV=/tmp/deye-verify-prev
+VEBUS=
+PREV=${TMPDIR:-/tmp}/deye-verify-prev-$(id -u 2>/dev/null || echo 0)
 MAX_PACKS=32
+
+# The installer writes SERVICE_NAME (and the CAN interface) here.  Honour it,
+# so a renamed service is followed instead of every read printing "-".
+if [ -f /data/deye-virtual-battery/config ]; then
+    . /data/deye-virtual-battery/config
+fi
+SERVICE=${SERVICE_NAME:-$SERVICE}
+# VE.Bus service name differs per device (ttyS3, ttyS4, ttyO1, one per VE.Bus
+# port).  VEBUS_SERVICE wins; otherwise probe the usual names for a live
+# /Dc/0/Voltage.
+VEBUS=${VEBUS_SERVICE:-}
+if [ -z "$VEBUS" ]; then
+    for candidate in com.victronenergy.vebus.ttyS3 com.victronenergy.vebus.ttyS4 \
+        com.victronenergy.vebus.ttyO1 com.victronenergy.vebus.ttyO2; do
+        probe=$(dbus -y "$candidate" /Dc/0/Voltage GetValue 2>/dev/null) || probe=""
+        if [ -n "$probe" ]; then VEBUS=$candidate; break; fi
+    done
+fi
 
 fails=0; warns=0
 sec()  { echo; echo "== $1"; }
@@ -36,8 +54,9 @@ val() {
 }
 sval() {
     d=$(dbus -y "$1" "$2" GetValue 2>/dev/null) || d=""
-    case $d in ""|"[]") printf -- "-" ;;
-        *"'"*)   d=$(printf '%s' "$d" | sed "s/^'//; s/'\$//") ;;
+    case $d in
+        ""|"[]") printf -- "-"; return ;;
+        *"'"*) d=$(printf '%s' "$d" | sed "s/^'//; s/'\$//") ;;
     esac
     # some dbus prints are verbose floats: "value = 52.97999954223633 V"
     case $d in
@@ -51,7 +70,9 @@ sval() {
     printf '%s' "$d"
 }
 # fcmp <a> <op> <b> [<invalid-marker>]: compare decimal numbers; exit 2 = skip.
-fcmp() { awk -v a="$1" -v op="$2" -v b="$3" -v dflt="${4:-}" 'BEGIN {
+# The marker defaults to "-", the value val()/sval() print when a path has no
+# data: comparing "-" as a string would silently PASS (and FAIL) checks.
+fcmp() { awk -v a="$1" -v op="$2" -v b="$3" -v dflt="${4:--}" 'BEGIN {
     if (a == dflt || b == dflt) exit 2
     if (op == "le") exit (a <= b) ? 0 : 1
     if (op == "ge") exit (a >= b) ? 0 : 1
@@ -71,13 +92,21 @@ if [ -n "$sage" ] && [ "$sage" -gt 300 ]; then
 else
     warn "young uptime (${sage:-?}s) — rerun after 5 min for a fair verdict"
 fi
-regs=$(grep -c "registered ourselves" /data/log/deye-virtual-battery/current 2>/dev/null)
-info "restart history: ${regs:-?} registrations in current log (older runs included)"
-errs=$(grep -i -c "traceback\|error" /data/log/deye-virtual-battery/current 2>/dev/null)
+LOG=/data/log/deye-virtual-battery/current
+if [ -f "$LOG" ]; then
+    regs=$(grep -c "registered ourselves" "$LOG" 2>/dev/null)
+    info "restart history: ${regs:-?} registrations in current log (older runs included)"
+    errs=$(grep -i -c "traceback\|error" "$LOG" 2>/dev/null)
+else
+    # A missing log is not "zero errors": say so instead of passing.
+    regs=""; errs="?"
+    warn "driver log $LOG not found — restart and traceback checks skipped"
+fi
 case ${errs:-0} in
+    "?") ;;
     0) pass "0 traceback/error lines in the driver log" ;;
     *) warn "${errs} error-ish lines — inspect below"
-       grep -i -n "traceback\|error" /data/log/deye-virtual-battery/current | sed 's/^/         /' ;;
+       grep -i -n "traceback\|error" "$LOG" | sed 's/^/         /' ;;
 esac
 
 sec "2. D-Bus acceptance list"
@@ -85,8 +114,12 @@ conn=$(val /Connected)
 [ "$conn" = "1" ] && pass "/Connected = 1" || fail "/Connected = ${conn}"
 nb=$(val /System/NrOfBatteries); onl=$(val /Diagnostics/Bank/PacksOnline)
 line "packs in bank / online" "${nb} / ${onl}"
-fcmp "$onl" le "$nb" && pass "packsOnline <= packsInBank (${onl}/${nb})"
-case $nb in -|"") nb=0 ;; esac
+fcmp "$onl" le "$nb"
+case $? in
+    0) pass "packsOnline <= packsInBank (${onl}/${nb})" ;;
+    2) warn "packsOnline/packsInBank not published (${onl}/${nb}) — comparison skipped" ;;
+    *) fail "packsOnline > packsInBank (${onl}/${nb})" ;;
+esac
 seen=0; i=1
 while [ $i -le $MAX_PACKS ]; do
     on=$(val "/Diagnostics/Pack/$i/Online")
@@ -113,11 +146,24 @@ while [ $i -le $MAX_PACKS ]; do
         -) warn "pack $i OperationMode not published yet" ;;
         *) info "pack $i OperationMode '$om' — outside the known set; compare with capture baseline" ;;
     esac
-    if fcmp "$mn" le "$mx"; then pass "pack $i: min cell <= max cell (${mn} <= ${mx})"
-    else fail "pack $i cells inverted: min ${mn} > max ${mx}"; fi
-    if fcmp "$mn" ge "2.5" && fcmp "$mx" le "3.65"; then
+    case $fl in
+        none|minor|major) pass "pack $i FaultLevel in known set ($fl)" ;;
+        -) warn "pack $i FaultLevel not published yet" ;;
+        *) warn "pack $i FaultLevel '$fl' — outside the known set" ;;
+    esac
+    fcmp "$mn" le "$mx"
+    case $? in
+        0) pass "pack $i: min cell <= max cell (${mn} <= ${mx})" ;;
+        2) warn "pack $i cell extremes not published (${mn}/${mx}) — comparison skipped" ;;
+        *) fail "pack $i cells inverted: min ${mn} > max ${mx}" ;;
+    esac
+    if [ "$mn" = "-" ] || [ "$mx" = "-" ]; then
+        warn "pack $i cell voltages not published — band check skipped"
+    elif fcmp "$mn" ge "2.5" && fcmp "$mx" le "3.65"; then
         pass "pack $i cell voltages inside the sane LFP band"
-    else warn "pack $i cell voltages outside 2.5..3.65 V: ${mn}/${mx}"; fi
+    else
+        warn "pack $i cell voltages outside 2.5..3.65 V: ${mn}/${mx}"
+    fi
     mosok=1
     for m in ChargeMosClosed DischargeMosClosed PrechargeMosClosed HeaterMosClosed; do
         mv=$(val "/Diagnostics/Pack/$i/$m")
@@ -172,8 +218,8 @@ hf=$(val /Diagnostics/Pack/1/HeatingFilmTemperature)
 sec "3. Cross-checks"
 dc_our=$(val /Dc/0/Voltage); dc_veb=$(sval "$VEBUS" /Dc/0/Voltage)
 line "DC bus: driver / VE.Bus" "${dc_our} / ${dc_veb} V"
-if [ "$dc_veb" = "-" ]; then
-    warn "VE.Bus DC voltage unavailable (service renamed? check VEBUS_SERVICE in config)"
+if [ "$dc_veb" = "-" ] || [ "$dc_our" = "-" ]; then
+    warn "DC bus voltage unavailable (driver ${dc_our}, VE.Bus ${dc_veb}) — cross-check skipped; set VEBUS_SERVICE if the VE.Bus service is renamed"
 else
     d=$(awk -v a="$dc_our" -v b="$dc_veb" 'BEGIN { print (a-b < 0) ? -1*(a-b) : (a-b) }')
     if awk -v d="$d" 'BEGIN { exit !(d <= 0.15) }'; then
@@ -186,20 +232,27 @@ smn=$(val /System/MinCellVoltage); smx=$(val /System/MaxCellVoltage)
 if [ "$smn" = "-" ] || [ "$seen" -eq 0 ]; then
     warn "bank cell extremes unavailable ($smn/$smx) — envelope check skipped"
 else
-    envok=yes; i=1
+    envok=yes; envskip=no; i=1
     while [ $i -le $MAX_PACKS ]; do
         [ "$(val "/Diagnostics/Pack/$i/Online")" = "1" ] || { i=$((i + 1)); continue; }
         pmn=$(val "/Diagnostics/Pack/$i/MinCellVoltage")
         pmx=$(val "/Diagnostics/Pack/$i/MaxCellVoltage")
-        fcmp "$smn" le "$pmn" || envok=no
-        fcmp "$pmx" le "$smx" || envok=no
+        fcmp "$smn" le "$pmn"; rc=$?
+        case $rc in 2) envskip=yes ;; 1) envok=no ;; esac
+        fcmp "$pmx" le "$smx"; rc=$?
+        case $rc in 2) envskip=yes ;; 1) envok=no ;; esac
         i=$((i + 1))
     done
-    [ "$envok" = "yes" ] && pass "pack cell extremes are inside the bank envelope ($smn..$smx)" \
-        || fail "a pack extreme falls outside the bank aggregate — decoder inconsistency"
+    if [ "$envok" = "no" ]; then
+        fail "a pack extreme falls outside the bank aggregate — decoder inconsistency"
+    elif [ "$envskip" = "yes" ]; then
+        warn "some pack cell extremes are not published — envelope check partial ($smn..$smx)"
+    else
+        pass "pack cell extremes are inside the bank envelope ($smn..$smx)"
+    fi
 fi
 
-sec "4. Cycle-count monotonicity (across runs)"
+sec "4. Cycle-count progress (across runs)"
 i=1; snap=""
 while [ $i -le $MAX_PACKS ]; do
     if [ "$(val "/Diagnostics/Pack/$i/Online")" = "1" ]; then
@@ -211,9 +264,27 @@ done
 line "snapshot" "${snap:-(none)}"
 if [ -f "$PREV" ]; then
     old=$(cat "$PREV" 2>/dev/null)
-    case "$old" in
-        "$snap") pass "cycle counts unchanged since last run" ;;
-        *) info "cycle counts changed: was [$old] now [$snap] — slow growth is normal; a JUMP needs a look" ;;
+    # Cycle counters only grow.  A decrease is the signal this section exists
+    # for; growth is informational.
+    progress=$(awk -v old="$old" -v new="$snap" 'BEGIN {
+        n = split(old, pairs, ";"); for (i = 1; i <= n; i++) {
+            if (pairs[i] == "") continue;
+            split(pairs[i], kv, ":"); was[kv[1]] = kv[2]
+        }
+        m = split(new, pairs2, ";"); regress = 0; changed = 0;
+        for (i = 1; i <= m; i++) {
+            if (pairs2[i] == "") continue;
+            split(pairs2[i], kv2, ":"); pack = kv2[1]; now = kv2[2];
+            if (!(pack in was)) continue;
+            if (was[pack] != now) changed = 1;
+            if (was[pack] ~ /^[0-9]+$/ && now ~ /^[0-9]+$/ && now < was[pack]) regress = 1;
+        }
+        print regress " " changed
+    }')
+    case $progress in
+        "1 "*) fail "cycle count decreased since the previous run: was [$old] now [$snap]" ;;
+        "0 0") pass "cycle counts unchanged since last run" ;;
+        *) info "cycle counts advanced: was [$old] now [$snap] — slow growth is normal" ;;
     esac
 else
     info "first run — snapshot stored in $PREV, verdict comes on the next run"
@@ -226,11 +297,6 @@ case $g in
     *up*) pass "gui service still up: $g" ;;
     *)    fail "gui service down: $g" ;;
 esac
-if [ -f /data/apps/enabled/DeyePackInfo/gui-v2/DeyePackInfo.json ]; then
-    pass "DeyePackInfo manifest in place (inert by design until v3.90+gui-v2)"
-else
-    warn "DeyePackInfo manifest missing from /data/apps/enabled"
-fi
 
 echo
 echo "== VERIFY: ${fails} failed, ${warns} warnings"
