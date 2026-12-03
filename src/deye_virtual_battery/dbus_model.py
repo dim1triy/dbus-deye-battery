@@ -148,6 +148,14 @@ def build_mock_dbus_model(
         "/Diagnostics/Deye/RawCvl": policy["raw_limits"]["cvl_v"],
         "/Diagnostics/Deye/RawCcl": policy["raw_limits"]["ccl_a"],
         "/Diagnostics/Deye/RawDcl": policy["raw_limits"]["dcl_a"],
+        # Knee guard state: 1 while the published CCL is clamped below the
+        # BMS request by the max-cell ladder, with the applied cap beside it.
+        "/Diagnostics/ChargeTaper": (
+            1 if policy["charge_taper"]["active"] else 0
+        ) if ready else None,
+        "/Diagnostics/Deye/ChargeTaperCap": (
+            policy["charge_taper"]["cap_a"] if ready else None
+        ),
         # 0x351 frames whose limits were refused, such as the all-zero frame
         # some parallel banks interleave with the real one.  The published
         # limits keep the last accepted frame's values meanwhile.

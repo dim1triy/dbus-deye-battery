@@ -214,6 +214,11 @@ if [ $seen -ge 2 ]; then
 fi
 hf=$(val /Diagnostics/Pack/1/HeatingFilmTemperature)
 [ "$hf" = "-40.0" ] && info "HeatingFilm = -40.0 is the known 'no sensor' sentinel (pending driver fix, NOT a fault)"
+tp=$(val /Diagnostics/ChargeTaper)
+if [ "$tp" = "1" ]; then
+    cap=$(val /Diagnostics/Deye/ChargeTaperCap)
+    info "knee guard ACTIVE: published CCL capped at ${cap} A (BMS asked more)"
+fi
 
 sec "3. Cross-checks"
 dc_our=$(val /Dc/0/Voltage); dc_veb=$(sval "$VEBUS" /Dc/0/Voltage)

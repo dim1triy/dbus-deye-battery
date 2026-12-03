@@ -8,10 +8,16 @@ approved production settings.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .decoder import VICTRON_ALARM_ACTIVE, VICTRON_ALARM_PATHS, pack_field_name
+from .decoder import (
+    VICTRON_ALARM_ACTIVE,
+    VICTRON_ALARM_PATHS,
+    pack_field_name,
+)
+from .packs import pack_numbers
 from .profile import UNKNOWN, VICTRON_CAN
 
 
@@ -308,6 +314,20 @@ class PolicyConfig:
     # driver runs, so a later reading that disagrees is bad data, not news.
     cell_count_fixed: bool = False
     high_cell_protection_v: float = 3.65
+    #: Knee guard: (max cell voltage, published charge current cap) ladder.
+    #: The published CCL is clamped DOWN to the cap of the highest rung the
+    #: max cell voltage has reached; it never raises the BMS request.  Staged
+    #: rather than an early trickle so a blackout-truncated charge window
+    #: still reaches the target, and stateless so the next window resumes at
+    #: the cap the current cell voltages demand.  The ladder deliberately has
+    #: no 0 A rung: zeroing charge is the job of the 3.65 V stop and its
+    #: alarm, and a taper-induced zero would block charge without either of
+    #: them (and without the blocked-charge CVL).
+    taper_steps: tuple[tuple[float, float], ...] = (
+        (3.55, 8.0),
+        (3.60, 4.0),
+        (3.63, 1.5),
+    )
     voltage_delta_warning_v: float = 1.0
     voltage_delta_alarm_v: float = 5.0
     # A healthy managed-battery integration keeps the charge current limit
@@ -348,6 +368,44 @@ class PolicyConfig:
         """
         return round(self.blocked_charge_cell_v * self.cell_count, 3)
 
+    def __post_init__(self) -> None:
+        # The guard keeps the LAST rung the max cell voltage has reached, so
+        # an unsorted table, a rising cap or a NaN would silently publish the
+        # wrong limit (a NaN cap disables the clamp entirely).  Refuse such a
+        # table at construction instead (fail fast), and normalise the shape
+        # so a list of lists cannot make the frozen config unhashable.
+        steps: list[tuple[float, float]] = []
+        previous_v: float | None = None
+        previous_cap: float | None = None
+        for step in self.taper_steps:
+            if not isinstance(step, (tuple, list)) or len(step) != 2:
+                raise ValueError(
+                    f"taper step {step!r} must be a (cell voltage, cap) pair"
+                )
+            threshold_v, cap_a = step
+            if (
+                isinstance(threshold_v, bool)
+                or isinstance(cap_a, bool)
+                or not isinstance(threshold_v, (int, float))
+                or not isinstance(cap_a, (int, float))
+            ):
+                raise ValueError(f"taper step {step!r} must be two numbers")
+            if not math.isfinite(threshold_v) or not math.isfinite(cap_a):
+                raise ValueError(f"taper step {step!r} must be finite")
+            if threshold_v <= 0 or cap_a < 0:
+                raise ValueError(
+                    f"taper step ({threshold_v}, {cap_a}) must be a positive "
+                    "voltage and a non-negative current cap"
+                )
+            if previous_v is not None and previous_cap is not None:
+                if threshold_v <= previous_v:
+                    raise ValueError("taper_steps must be sorted by ascending voltage")
+                if cap_a > previous_cap:
+                    raise ValueError("taper_steps caps must never increase")
+            previous_v, previous_cap = threshold_v, cap_a
+            steps.append((float(threshold_v), float(cap_a)))
+        object.__setattr__(self, "taper_steps", tuple(steps))
+
     def with_cell_count(self, count: int) -> "PolicyConfig":
         """Pin the series count; the live voltages no longer move it."""
         return replace(
@@ -379,6 +437,68 @@ class PolicyConfig:
         if count == self.cell_count and detected == self.cell_count_detected:
             return self
         return replace(self, cell_count=count, cell_count_detected=detected)
+
+
+def taper_charge_current(
+    max_cell_voltage: float | None,
+    requested_ccl: float | None,
+    config: PolicyConfig,
+) -> float | None:
+    """Clamp the published CCL down by the max-cell knee ladder.
+
+    The BMS request is the ceiling: the guard only ever lowers it.  Without a
+    fresh max-cell reading (or without a request) nothing is clamped - the
+    driver must not invent limits it cannot justify from the wire.
+    """
+
+    if max_cell_voltage is None or requested_ccl is None:
+        return requested_ccl
+    cap: float | None = None
+    for threshold_v, cap_a in config.taper_steps:
+        if max_cell_voltage >= threshold_v:
+            cap = cap_a
+    if cap is None:
+        return requested_ccl
+    return min(requested_ccl, cap)
+
+
+def _guard_max_cell_voltage(fields: dict[str, Any]) -> float | None:
+    """Max cell among the packs that are currently accepting charge.
+
+    A pack whose charge MOS the bank has opened takes no current, so its
+    cells must not throttle the packs that do.  Every other pack counts: one
+    with a fresh extrema frame contributes its own maximum, and a pack whose
+    extrema are missing - stale, never received, or counted in 0x364 but not
+    seen yet - is covered by the bank frame instead.  Dropping such a pack
+    silently is exactly how the runner cell this guard exists for would go
+    unthrottled.  Only a snapshot with no pack structure at all falls back to
+    the bank frame alone.
+    """
+
+    bank_max = _maximum_effective(
+        fields, ("cells.max_voltage_200", "cells.max_voltage_361")
+    )
+    seen = pack_numbers(fields)
+    candidates: list[float] = []
+    uncovered = False
+    for pack in seen:
+        if _effective(fields, pack_field_name(pack, "mos.charge_closed")) is False:
+            continue
+        value = _number(fields, pack_field_name(pack, "cells.max_voltage_200"))
+        if value is None:
+            uncovered = True
+            continue
+        candidates.append(value)
+    expected = _number(fields, "bank.pack_count")
+    if expected is not None and expected > len(seen):
+        # 0x364 counts a pack whose frames have not arrived at all; it may be
+        # charging, so the bank frame has to cover it.
+        uncovered = True
+    if uncovered and bank_max is not None:
+        candidates.append(bank_max)
+    if candidates:
+        return max(candidates)
+    return bank_max
 
 
 def evaluate_policy(
@@ -469,6 +589,10 @@ def evaluate_policy(
     max_cell_voltage = _maximum_effective(
         fields, ("cells.max_voltage_200", "cells.max_voltage_361")
     )
+    # The knee guard only throttles for cells of packs that are actually
+    # accepting charge; an isolated (charge-MOS-open) pack must not hold
+    # back the pack that is still charging.
+    guard_max_cell = _guard_max_cell_voltage(fields)
     if pack_voltage is not None:
         if pack_voltage > config.pack_overvoltage_protection_v:
             standard_alarms["/Alarms/HighVoltage"] = 2
@@ -519,6 +643,8 @@ def evaluate_policy(
     effective_ccl: float | None = None
     effective_dcl: float | None = None
     effective_cvl: float | None = None
+    charge_taper_active = False
+    charge_taper_cap: float | None = None
     # 0x250 carries the pack's own maximum allowable currents in both profiles.
     # It is the only remaining second opinion on charge current once the
     # victronCAN profile stops sending the 0x371 array limits, so it is applied
@@ -572,6 +698,19 @@ def evaluate_policy(
         effective_cvl = min(raw_cvl, config.provisional_charge_ceiling_v)
         if effective_ccl <= 0:
             effective_cvl = min(effective_cvl, config.blocked_charge_cvl_v)
+
+        # Knee guard: clamp the published CCL down by the max-cell ladder.
+        # The BMS request stays the ceiling; an interrupted charge window
+        # resumes at whatever cap the current cell voltages demand.
+        pre_taper_ccl = effective_ccl
+        effective_ccl = taper_charge_current(guard_max_cell, effective_ccl, config)
+        if (
+            pre_taper_ccl is not None
+            and effective_ccl is not None
+            and effective_ccl < pre_taper_ccl
+        ):
+            charge_taper_active = True
+            charge_taper_cap = effective_ccl
 
     charge_reasons = sorted(set(charge_reasons))
     discharge_reasons = sorted(set(discharge_reasons))
@@ -655,6 +794,13 @@ def evaluate_policy(
             "dcl_a": effective_dcl,
             "battery_low_voltage_v": _number(fields, "limits.battery_low_voltage"),
             "provisional": True,
+        },
+        "charge_taper": {
+            "active": charge_taper_active,
+            "cap_a": charge_taper_cap,
+            "max_cell_v": guard_max_cell,
+            "bank_max_cell_v": max_cell_voltage,
+            "steps": [list(step) for step in config.taper_steps],
         },
         "permissions": {
             "allow_charge": effective_ccl is not None and effective_ccl > 0,

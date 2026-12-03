@@ -15,6 +15,7 @@ tests/data/private/
 # Local scratch
 *.log
 !tests/data/*.log
+!tests/data/policy/*.log
 .env
 .env.*
 *:Zone.Identifier
