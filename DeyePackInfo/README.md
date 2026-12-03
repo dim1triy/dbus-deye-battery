@@ -117,7 +117,8 @@ run. A Venus update reboots the GX, and VE.Bus keeps its last BMS limits for
 | `'ip' not available` | the check could not run | ignore, or install/confirm `ip` |
 | `driver log not found` / `not readable` | run as a user that cannot read `/data/log` | run as root; check the service writes its log |
 | `error-ish lines` | any traceback/error in the log | read them before rolling back; a repeating traceback is a rollback |
-| `CAN TX is armed but can-bus-bms still owns the bus` | the stock driver still transmits; this driver is armed and cannot take over | run `service/handoff-can-owner` (recipe below) |
+| `CAN TX: enabled but the handoff has not run since boot` (INFO) | the marker exists, the boot handoff ran before VE.Bus was up, so the stock driver keeps sending the keepalive — safe | nothing, or run `service/handoff-can-owner` if you want this driver to own TX (recipe below) |
+| `CAN TX is armed but can-bus-bms still owns the bus` | the transmitter is armed at runtime, the stock driver still holds the bus | run `service/handoff-can-owner` (recipe below) |
 | `CAN TX is armed but the driver does not own the bus` | armed, but ownership was never granted (or was lost) | run `service/handoff-can-owner`; if it refuses, see below |
 | `handoff failed at boot and the driver still does not own the bus` | the boot handoff did not take ownership and the live state agrees | run `service/handoff-can-owner` |
 | `last boot handoff failed, but the driver owns the bus now` | the log line is history: ownership is live and correct | nothing — rerun after the next reboot if it changes |
