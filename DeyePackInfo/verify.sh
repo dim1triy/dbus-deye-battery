@@ -83,7 +83,8 @@ fcmp() { awk -v a="$1" -v op="$2" -v b="$3" -v dflt="${4:--}" 'BEGIN {
 sec "1. Service health"
 sstat=$(svstat /service/deye-virtual-battery 2>/dev/null)
 case $sstat in
-    *up*) pass "service: $sstat" ;;
+    # "down N seconds, normally up" contains "up": match the runit pid form.
+    *"up (pid "*) pass "service: $sstat" ;;
     *)    fail "service not up: $sstat" ;;
 esac
 sage=$(printf '%s' "$sstat" | sed -n 's/.*up (pid [0-9][0-9]*) \([0-9][0-9]*\) seconds.*/\1/p')
@@ -294,7 +295,7 @@ mkdir -p "$(dirname "$PREV")" && printf '%s\n' "$snap" > "$PREV"
 sec "5. Side-effect integrity"
 g=$(svstat /service/gui 2>/dev/null)
 case $g in
-    *up*) pass "gui service still up: $g" ;;
+    *"up (pid "*) pass "gui service still up: $g" ;;
     *)    fail "gui service down: $g" ;;
 esac
 
