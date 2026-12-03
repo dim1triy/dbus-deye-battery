@@ -205,20 +205,27 @@ fi
 # CAN TX ownership: the driver publishes its own transmitter state, and that
 # is live - unlike the boot-handoff log, which is history (see section 5).
 feature=$(val /Diagnostics/CanTx/FeatureEnabled)
+armed=$(val /Diagnostics/CanTx/Armed)
 owner=$(val /Diagnostics/CanTx/Owner)
 stock=$(val /Diagnostics/CanTx/StockDriverRunning)
 pairs=$(val /Diagnostics/CanTx/PairsSent)
+# FeatureEnabled is the operator's intent (the marker); Armed means the
+# handoff actually ran in this boot and the transmitter is allowed to send.
+# Feature enabled but not armed is the normal result of a boot where the
+# handoff ran before VE.Bus was up - then the stock driver keeps the bus and
+# nothing is broken, so it is INFO with the way to hand over, not a warning.
 case $feature in
     1)
-        case $owner in
-            1) pass "CAN TX: the driver owns the keepalive (pairs sent: ${pairs:-?})" ;;
-            0)
+        case ${armed:-}:${owner:-} in
+            1:1) pass "CAN TX: the driver owns the keepalive (pairs sent: ${pairs:-?})" ;;
+            1:0)
                 if [ "$stock" = "1" ]; then
                     warn "CAN TX is armed but can-bus-bms still owns the bus - run $DRIVER/service/handoff-can-owner"
                 else
                     warn "CAN TX is armed but the driver does not own the bus (pairs sent: ${pairs:-?}) - run $DRIVER/service/handoff-can-owner"
                 fi ;;
-            *) info "CAN TX: ownership not published" ;;
+            *:1) pass "CAN TX: the driver owns the keepalive (Armed=$armed)" ;;
+            *)   info "CAN TX: enabled but the handoff has not run since boot - the stock driver keeps the keepalive (run $DRIVER/service/handoff-can-owner to hand over)" ;;
         esac ;;
     0) info "CAN TX: not enabled - this driver sends no keepalive" ;;
     -) info "CAN TX: state not published (no CanTx diagnostics on this build)" ;;
@@ -246,10 +253,10 @@ if [ -r "$HANDOFF" ]; then
     case $last in
         *"handoff complete"*) info "last boot handoff: complete" ;;
         *"no VE.Bus service found"*|*"handoff refused"*|*"handoff failed"*)
-            case ${feature:-}:${owner:-} in
-                1:1) info "last boot handoff failed, but the driver owns the bus now (stale log line): $last" ;;
-                1:0) warn "handoff failed at boot and the driver still does not own the bus: run $DRIVER/service/handoff-can-owner" ;;
-                *)   info "last boot handoff: $last" ;;
+            case ${feature:-}:${armed:-}:${owner:-} in
+                1:1:1) info "last boot handoff failed, but the driver owns the bus now (stale log line): $last" ;;
+                1:1:0) warn "handoff failed at boot and the driver still does not own the bus: run $DRIVER/service/handoff-can-owner" ;;
+                *)     info "last boot handoff: $last (stock driver keeps the keepalive)" ;;
             esac ;;
         "") info "handoff log is empty" ;;
         *) info "handoff: $last" ;;

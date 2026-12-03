@@ -203,6 +203,7 @@ def test_tx_armed_and_owned_passes(tmp_path):
         tmp_path,
         values=VALUES
         + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Armed=1\n"
         + "/Diagnostics/CanTx/Owner=1\n"
         + "/Diagnostics/CanTx/PairsSent=42\n",
         can_tx=True,
@@ -217,6 +218,7 @@ def test_tx_armed_while_the_stock_driver_owns_the_bus_warns(tmp_path):
         tmp_path,
         values=VALUES
         + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Armed=1\n"
         + "/Diagnostics/CanTx/Owner=0\n"
         + "/Diagnostics/CanTx/StockDriverRunning=1\n",
         can_tx=True,
@@ -226,6 +228,27 @@ def test_tx_armed_while_the_stock_driver_owns_the_bus_warns(tmp_path):
     assert "can-bus-bms still owns the bus" in finished.stdout
 
 
+def test_feature_enabled_without_a_handoff_since_boot_is_informational(tmp_path):
+    # The reference GX: the marker exists, the boot handoff failed because
+    # VE.Bus was late, and the stock driver keeps sending the keepalive. That
+    # is safe and expected, so it must not warn on every run.
+    _device(
+        tmp_path,
+        values=VALUES
+        + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Armed=0\n"
+        + "/Diagnostics/CanTx/Owner=0\n"
+        + "/Diagnostics/CanTx/StockDriverRunning=1\n",
+        handoff="no VE.Bus service found on D-Bus\n",
+        can_tx=True,
+    )
+    finished = _run(tmp_path)
+    assert finished.returncode == 0, finished.stdout
+    assert "handoff has not run since boot" in finished.stdout
+    assert "[WARN] CAN TX" not in finished.stdout
+    assert "handoff failed at boot" not in finished.stdout
+
+
 def test_a_failed_handoff_is_history_when_the_driver_owns_the_bus_now(tmp_path):
     # The boot-handoff log has no timestamps: a failure there is only news when
     # the live CanTx state says the driver does not own the bus.
@@ -233,6 +256,7 @@ def test_a_failed_handoff_is_history_when_the_driver_owns_the_bus_now(tmp_path):
         tmp_path,
         values=VALUES
         + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Armed=1\n"
         + "/Diagnostics/CanTx/Owner=1\n",
         handoff="no VE.Bus service found on D-Bus; set VEBUS_SERVICE in /data/deye-virtual-battery/config\n",
         can_tx=True,
@@ -248,6 +272,7 @@ def test_a_failed_handoff_without_ownership_points_at_the_handoff_tool(tmp_path)
         tmp_path,
         values=VALUES
         + "/Diagnostics/CanTx/FeatureEnabled=1\n"
+        + "/Diagnostics/CanTx/Armed=1\n"
         + "/Diagnostics/CanTx/Owner=0\n",
         handoff="no VE.Bus service found on D-Bus; set VEBUS_SERVICE in /data/deye-virtual-battery/config\n",
         can_tx=True,
