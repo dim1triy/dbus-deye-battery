@@ -338,8 +338,8 @@ class PolicyConfig:
     # knee ladder it is not a safety limit, so it never blocks charge.
     balance_start_cell_v: float = 3.45
     balance_spread_steps: tuple[tuple[float, float], ...] = (
-        (100.0, 6.0),
-        (150.0, 3.0),
+        (100.0, 4.0),
+        (150.0, 2.0),
     )
     voltage_delta_warning_v: float = 1.0
     voltage_delta_alarm_v: float = 5.0

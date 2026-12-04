@@ -807,7 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--balance-spread-steps",
         default=None,
-        help="balance slow top as mV:A pairs, e.g. 100:6,150:3. Above 3.45 V/cell "
+        help="balance slow top as mV:A pairs, e.g. 100:4,150:2. Above 3.45 V/cell "
         "a wider intra-pack spread clamps the published CCL further, to give the "
         "passive balancer time. 'off' or 'none' disables it; an empty value "
         "keeps the built-in default.",
