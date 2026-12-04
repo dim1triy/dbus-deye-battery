@@ -325,8 +325,21 @@ class PolicyConfig:
     #: them (and without the blocked-charge CVL).
     taper_steps: tuple[tuple[float, float], ...] = (
         (3.55, 8.0),
-        (3.60, 4.0),
-        (3.63, 1.5),
+        (3.60, 1.5),
+        (3.63, 0.7),
+    )
+    # Balance-aware slow top.  An imbalanced bank defeats the knee ladder: a
+    # runner 150 mV above its siblings reaches 3.65 V while the bank is still
+    # far below CVL, so no non-zero rung can hold it.  Above
+    # ``balance_start_cell_v`` (the cells' own balance threshold) a wide
+    # intra-pack spread clamps the published CCL further, which buys the
+    # passive balancer the hours it needs instead of the minutes a 15 A
+    # charge gives it.  Sorted ascending, caps never increase; unlike the
+    # knee ladder it is not a safety limit, so it never blocks charge.
+    balance_start_cell_v: float = 3.45
+    balance_spread_steps: tuple[tuple[float, float], ...] = (
+        (100.0, 6.0),
+        (150.0, 3.0),
     )
     voltage_delta_warning_v: float = 1.0
     voltage_delta_alarm_v: float = 5.0
@@ -392,10 +405,13 @@ class PolicyConfig:
                 raise ValueError(f"taper step {step!r} must be two numbers")
             if not math.isfinite(threshold_v) or not math.isfinite(cap_a):
                 raise ValueError(f"taper step {step!r} must be finite")
-            if threshold_v <= 0 or cap_a < 0:
+            if threshold_v <= 0 or cap_a <= 0:
+                # A 0 A rung blocks charge without the 3.65 V stop, its alarm
+                # or the blocked CVL - the exact failure the ladder must not
+                # be able to create by config.
                 raise ValueError(
                     f"taper step ({threshold_v}, {cap_a}) must be a positive "
-                    "voltage and a non-negative current cap"
+                    "voltage and a positive current cap"
                 )
             if previous_v is not None and previous_cap is not None:
                 if threshold_v <= previous_v:
@@ -405,6 +421,46 @@ class PolicyConfig:
             previous_v, previous_cap = threshold_v, cap_a
             steps.append((float(threshold_v), float(cap_a)))
         object.__setattr__(self, "taper_steps", tuple(steps))
+
+        spread_steps: list[tuple[float, float]] = []
+        previous_mv: float | None = None
+        previous_spread_cap: float | None = None
+        for step in self.balance_spread_steps:
+            if not isinstance(step, (tuple, list)) or len(step) != 2:
+                raise ValueError(
+                    f"balance step {step!r} must be a (spread in mV, cap) pair"
+                )
+            spread_mv, cap_a = step
+            if (
+                isinstance(spread_mv, bool)
+                or isinstance(cap_a, bool)
+                or not isinstance(spread_mv, (int, float))
+                or not isinstance(cap_a, (int, float))
+            ):
+                raise ValueError(f"balance step {step!r} must be two numbers")
+            if not math.isfinite(spread_mv) or not math.isfinite(cap_a):
+                raise ValueError(f"balance step {step!r} must be finite")
+            if spread_mv <= 0 or cap_a <= 0:
+                raise ValueError(
+                    f"balance step ({spread_mv}, {cap_a}) must be a positive "
+                    "spread and a positive current cap"
+                )
+            if previous_mv is not None and previous_spread_cap is not None:
+                if spread_mv <= previous_mv:
+                    raise ValueError(
+                        "balance_spread_steps must be sorted by ascending spread"
+                    )
+                if cap_a > previous_spread_cap:
+                    raise ValueError("balance_spread_steps caps must never increase")
+            previous_mv, previous_spread_cap = spread_mv, cap_a
+            spread_steps.append((float(spread_mv), float(cap_a)))
+        object.__setattr__(self, "balance_spread_steps", tuple(spread_steps))
+        if (
+            isinstance(self.balance_start_cell_v, bool)
+            or not math.isfinite(self.balance_start_cell_v)
+            or self.balance_start_cell_v <= 0
+        ):
+            raise ValueError("balance_start_cell_v must be a positive voltage")
 
     def with_cell_count(self, count: int) -> "PolicyConfig":
         """Pin the series count; the live voltages no longer move it."""
@@ -462,6 +518,48 @@ def taper_charge_current(
     return min(requested_ccl, cap)
 
 
+def parse_step_table(text: str) -> tuple[tuple[float, float], ...]:
+    """Parse an install-time table such as ``"3.55:8,3.60:1.5,3.63:0.7"``.
+
+    The same shape serves the knee ladder (V:A) and the balance slow top
+    (mV:A).  The install config is a shell-sourced file, so the syntax is
+    checked here; ``PolicyConfig.__post_init__`` still refuses an unsorted
+    table or a rising cap.  A typo must fail the service, not silently
+    disable the clamp.
+    """
+
+    steps: list[tuple[float, float]] = []
+    for item in text.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        threshold, separator, cap = item.partition(":")
+        if not separator:
+            raise ValueError(f"step {item!r} is not VALUE:CAP")
+        try:
+            steps.append((float(threshold), float(cap)))
+        except ValueError:
+            raise ValueError(f"step {item!r} is not two numbers") from None
+    if not steps:
+        raise ValueError("steps are empty")
+    return tuple(steps)
+
+
+#: Values accepted by BALANCE_SPREAD_STEPS that turn the slow top off.  Empty
+#: is *not* one of them: the install config ships empty and means "use the
+#: built-in default", which is also what an upgrade from a config without the
+#: key gets.
+DISABLE_TOKENS = frozenset({"off", "none", "-"})
+
+
+def parse_balance_steps(text: str) -> tuple[tuple[float, float], ...]:
+    """Parse the slow-top table, or ``()`` for an explicit ``off``/``none``."""
+
+    if text.strip().lower() in DISABLE_TOKENS:
+        return ()
+    return parse_step_table(text)
+
+
 def _guard_max_cell_voltage(fields: dict[str, Any]) -> float | None:
     """Max cell among the packs that are currently accepting charge.
 
@@ -499,6 +597,93 @@ def _guard_max_cell_voltage(fields: dict[str, Any]) -> float | None:
     if candidates:
         return max(candidates)
     return bank_max
+
+
+def _balance_state(
+    fields: dict[str, Any], config: "PolicyConfig"
+) -> tuple[float | None, float | None]:
+    """Widest chargeable intra-pack spread and the cap the slow top demands.
+
+    Only packs that are accepting charge count: an isolated pack takes no
+    current, so slowing the working packs would not help it - the same rule
+    the knee ladder follows.  A pack enters the slow top only when its own
+    top cell is above the balance threshold: a wide spread at 3.30 V is the
+    bottom knee, where the passive balancer does nothing and cutting current
+    only costs charge time.
+
+    The reported spread is the widest one among those packs, never a
+    bank-wide max minus min (that mixes packs, and reports an isolated pack's
+    spread as if it mattered).  A charging pack whose own extrema frame is
+    missing is covered by the bank frame - conservative, as with the guard -
+    while a bank with no charging pack at all reports ``None``.
+    """
+
+    bank_high = _maximum_effective(
+        fields, ("cells.max_voltage_200", "cells.max_voltage_361")
+    )
+    bank_low = _minimum_effective(
+        fields, ("cells.min_voltage_200", "cells.min_voltage_361")
+    )
+    bank_spread: float | None = None
+    if bank_high is not None and bank_low is not None and bank_high >= bank_low:
+        # Round to 0.1 mV before any threshold comparison: (high - low) * 1000
+        # accumulates float error, and a spread that is physically exactly a
+        # threshold must not miss its rung by 149.999... < 150.
+        bank_spread = round((bank_high - bank_low) * 1000.0, 1)
+
+    def cap_for(top_cell: float | None, spread_mv: float | None) -> float | None:
+        if (
+            top_cell is None
+            or spread_mv is None
+            or top_cell < config.balance_start_cell_v
+        ):
+            return None
+        cap: float | None = None
+        for threshold_mv, cap_a in config.balance_spread_steps:
+            if spread_mv >= threshold_mv:
+                cap = cap_a
+        return cap
+
+    packs = pack_numbers(fields)
+    if not packs:
+        # No pack structure at all: the bank frame is the only description.
+        return bank_spread, cap_for(bank_high, bank_spread)
+
+    widest: float | None = None
+    cap: float | None = None
+    uncovered = False
+    for pack in packs:
+        if _effective(fields, pack_field_name(pack, "mos.charge_closed")) is False:
+            continue
+        high = _number(fields, pack_field_name(pack, "cells.max_voltage_200"))
+        low = _number(fields, pack_field_name(pack, "cells.min_voltage_200"))
+        if high is None or low is None or high < low:
+            uncovered = True
+            continue
+        spread = round((high - low) * 1000.0, 1)
+        widest = spread if widest is None else max(widest, spread)
+        pack_cap = cap_for(high, spread)
+        if pack_cap is not None:
+            cap = pack_cap if cap is None else min(cap, pack_cap)
+
+    if widest is None and not uncovered:
+        # Every pack is isolated: nothing is charging, so there is no spread
+        # to report and nothing to slow.
+        return None, None
+
+    expected = _number(fields, "bank.pack_count")
+    if uncovered or (expected is not None and expected > len(packs)):
+        # A charging pack's own extremes are missing.  The bank frame may mix
+        # in an isolated pack, so gate it on the guard's charging-pack maximum
+        # rather than the bank maximum.
+        guard_high = _guard_max_cell_voltage(fields)
+        bank_cap = cap_for(guard_high, bank_spread)
+        if widest is None:
+            widest = bank_spread
+        if bank_cap is not None:
+            cap = bank_cap if cap is None else min(cap, bank_cap)
+
+    return (round(widest, 1) if widest is not None else None), cap
 
 
 def evaluate_policy(
@@ -593,6 +778,10 @@ def evaluate_policy(
     # accepting charge; an isolated (charge-MOS-open) pack must not hold
     # back the pack that is still charging.
     guard_max_cell = _guard_max_cell_voltage(fields)
+    # Balance-aware slow top: per charging pack, gated on that pack's own top
+    # cell, so an isolated or low pack can never demand it for the others.
+    spread_mv, balance_cap = _balance_state(fields, config)
+    balance_active = False
     if pack_voltage is not None:
         if pack_voltage > config.pack_overvoltage_protection_v:
             standard_alarms["/Alarms/HighVoltage"] = 2
@@ -705,6 +894,13 @@ def evaluate_policy(
         pre_taper_ccl = effective_ccl
         effective_ccl = taper_charge_current(guard_max_cell, effective_ccl, config)
         if (
+            balance_cap is not None
+            and effective_ccl is not None
+            and balance_cap < effective_ccl
+        ):
+            effective_ccl = balance_cap
+            balance_active = True
+        if (
             pre_taper_ccl is not None
             and effective_ccl is not None
             and effective_ccl < pre_taper_ccl
@@ -801,6 +997,10 @@ def evaluate_policy(
             "max_cell_v": guard_max_cell,
             "bank_max_cell_v": max_cell_voltage,
             "steps": [list(step) for step in config.taper_steps],
+            "spread_mv": spread_mv,
+            "balance_active": balance_active,
+            "balance_cap_a": balance_cap,
+            "balance_steps": [list(step) for step in config.balance_spread_steps],
         },
         "permissions": {
             "allow_charge": effective_ccl is not None and effective_ccl > 0,

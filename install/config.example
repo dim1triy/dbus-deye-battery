@@ -53,6 +53,29 @@ MODEL=
 # cell voltages; otherwise 16 is assumed.  Setting it is the safest choice.
 CELL_COUNT=
 
+# Charge-current ladder of the knee guard, as V:A pairs.  Below the first
+# voltage the BMS request passes untouched; from each threshold up the
+# published CCL is clamped to that cap (never above what the BMS asked).
+# Defaults to 3.55:8,3.60:1.5,3.63:0.7 -- the caps are chosen so the current
+# has fallen to about an amp by the time the runner cell reaches the 3.65 V
+# stop, which the Multi's own charge control otherwise overshoots.
+#
+# The values are per cell, so they do not change with CELL_COUNT.  Keep the
+# voltages ascending, the caps non-increasing and never use 0: zeroing charge
+# is the job of the 3.65 V stop, which also alarms and blocks the CVL.  A
+# malformed value stops the service instead of silently disabling the clamp.
+TAPER_STEPS=
+
+# Balance-aware slow top, as mV:A pairs.  Above 3.45 V/cell, a wide spread
+# inside one pack clamps the published CCL further: a pack whose cells sit
+# 100 mV apart charges at 6 A, 150 mV apart at 3 A.  The point is not the
+# peak cell - the knee guard handles that - but time: the passive balancer
+# only works while the pack is charging above its balance threshold, and a
+# 15 A charge gives it minutes.  Defaults to 100:6,150:3; set it to "off" to
+# disable the slow top (the knee ladder still applies).  Empty means "use the
+# default", which is also what an upgrade from a config without this key gets.
+BALANCE_SPREAD_STEPS=
+
 # VE.Bus service used for the DC voltage cross-check.  Leave empty to discover
 # it automatically, which is correct for almost every installation.
 VEBUS_SERVICE=
