@@ -791,9 +791,25 @@ def evaluate_policy(
                 standard_alarms["/Alarms/HighVoltage"] or 0, 1
             )
             charge_stop_conditions.append("pack_voltage_above_normal_maximum")
-    if max_cell_voltage is not None and max_cell_voltage > config.high_cell_protection_v:
+    cell_over_threshold = (
+        max_cell_voltage is not None
+        and max_cell_voltage > config.high_cell_protection_v
+    )
+    if cell_over_threshold:
         standard_alarms["/Alarms/HighCellVoltage"] = 2
         charge_stop_conditions.append("cell_voltage_above_protection_threshold")
+
+    # Two very different events publish the SAME /Alarms/HighCellVoltage path:
+    # our own measured threshold above, and the Deye condition tables mapped
+    # below.  The GUI shows one red alarm either way, yet the operator's next
+    # step differs (balance/taper for ours; a vendor protection the BMS raised
+    # itself for theirs), so record which one fired.
+    high_cell_alarm_sources: list[str] = []
+    if cell_over_threshold:
+        high_cell_alarm_sources.append("policy_threshold")
+    for condition_name in ("cell_over_voltage", "cell_high_voltage_warning"):
+        if condition_name in conditions:
+            high_cell_alarm_sources.append(f"deye:{condition_name}")
 
     # A sustained 0x356/0x150 direction disagreement means the profile-derived
     # sign may be inverted.  Inhibit charge, never discharge: stopping charge
@@ -1013,6 +1029,11 @@ def evaluate_policy(
         },
         "standard_alarms": standard_alarms,
         "custom_alarms": custom_alarms,
+        # Which sources raised /Alarms/HighCellVoltage (empty when none did).
+        # Our measured threshold and the Deye condition tables share that one
+        # standard path, so the D-Bus layer publishes this as a "+"-joined
+        # string to keep "why is the alarm red?" answerable from the service.
+        "high_cell_alarm_sources": high_cell_alarm_sources,
         "active_deye_conditions": conditions,
         "unmapped_deye_conditions": unmapped_conditions,
         "protections_without_directional_limit": uncoordinated_protections,

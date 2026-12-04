@@ -221,6 +221,25 @@ if [ "$tp" = "1" ]; then
     info "knee guard ACTIVE: published CCL capped at ${cap} A (BMS asked more)"
 fi
 
+# A red "High cell voltage" in the GUI has two possible sources that share one
+# D-Bus path: the driver's own measured check and the Deye condition tables.
+# Name the source, so the operator does not chase the wrong thing.
+hcv=$(val /Alarms/HighCellVoltage)
+case $hcv in
+    1|2)
+        hcv_src=$(val /Diagnostics/Alarms/HighCellVoltageSource)
+        line "HighCellVoltage" "$hcv (source: ${hcv_src})"
+        # Order matters: the combined value must match before either single
+        # source, or the operator reads two contradictory lines.
+        case $hcv_src in
+            policy_threshold*deye:*) info "both sources fired: our threshold and a Deye condition - fix the Deye one first" ;;
+            policy_threshold*) info "raised by the driver's measured cell threshold (3.65 V/cell)" ;;
+            *deye:*) info "raised by the Deye's own condition table - the driver only re-published it; check the pack's configured cell-voltage protection" ;;
+            -|"") info "this build does not publish the alarm source" ;;
+        esac
+        ;;
+esac
+
 sec "3. Cross-checks"
 dc_our=$(val /Dc/0/Voltage); dc_veb=$(sval "$VEBUS" /Dc/0/Voltage)
 line "DC bus: driver / VE.Bus" "${dc_our} / ${dc_veb} V"

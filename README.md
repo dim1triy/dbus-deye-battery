@@ -426,6 +426,16 @@ reports "not supported"**, so `victronCAN` does not actually give you working
 Victron-standard alarms. The Deye `0x110` condition tables remain the real
 alarm source, which is why this driver keeps decoding them in both profiles.
 
+Because a vendor condition and the driver's own measured threshold both land
+on `/Alarms/HighCellVoltage`, a red "High cell voltage" alone does not say
+which one fired — a cell the BMS itself flagged, or this driver's 3.65 V/cell
+check. The difference matters for what you do next (a pack configuration or
+balancing job, versus a taper/charge-target decision), so the source is
+published next to the alarm as
+`/Diagnostics/Alarms/HighCellVoltageSource`: `policy_threshold`,
+`deye:cell_over_voltage`, `deye:cell_high_voltage_warning`, a `+` combination
+of them, or an empty string when neither fired.
+
 ### Firmware alone was not the whole story
 
 The AFE-SCD dropouts stopped after the update. A separate effect did not: with
