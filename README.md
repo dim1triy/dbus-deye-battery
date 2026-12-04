@@ -189,8 +189,9 @@ meter before it goes anywhere near the battery.**
 
 The one deliberate downward exception: when the highest cell approaches the
 LFP knee, the published CCL is clamped *below* the BMS request by a ladder
-(default `3.55/3.60/3.63 V -> 8/4/1.5 A`, defined in `PolicyConfig`; there
-is no install-time knob yet). It never invents current - climbing the ladder
+(default `3.55/3.60/3.63 V -> 8/1.5/0.7 A`, defined in `PolicyConfig` and
+overridable with `TAPER_STEPS=3.55:8,3.60:1.5,3.63:0.7` in the service
+config). It never invents current - climbing the ladder
 only lowers what the battery asked for - and it is stateless, so an
 interrupted charge window resumes at whatever cap the current cell voltages
 demand. The ladder exists because a ~200 mV intra-pack spread lets the
@@ -204,7 +205,17 @@ open) but covers a pack whose own extrema frame is missing with the bank
 frame, and the 3.65 V stop and its alarm stay bank-wide: the taper only
 throttles, it never weakens protection. The state is published as
 `/Diagnostics/ChargeTaper` (1 = clamped) with
-`/Diagnostics/Deye/ChargeTaperCap` beside it.
+`/Diagnostics/Deye/ChargeTaperCap` and `/Diagnostics/Deye/CellSpread` beside
+it.
+
+Beside the ladder there is a balance-aware slow top: above 3.45 V/cell a wide
+intra-pack spread clamps the published CCL further (default
+`100 mV -> 6 A`, `150 mV -> 3 A`, `BALANCE_SPREAD_STEPS`). It is not a safety
+limit - the 3.65 V stop is - but an imbalanced pack defeats the ladder: a
+runner 150 mV above its siblings reaches 3.65 V while the bank is still far
+below CVL, and the passive balancer only works while the pack is charging
+above its threshold. Slowing the top turns the minutes a 15 A charge gives it
+into hours.
 
 ---
 

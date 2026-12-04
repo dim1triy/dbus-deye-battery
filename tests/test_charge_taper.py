@@ -16,20 +16,24 @@ from deye_virtual_battery.dbus_model import build_mock_dbus_model
 from deye_virtual_battery.policy import (
     PolicyConfig,
     evaluate_policy,
+    parse_balance_steps,
+    parse_step_table,
     taper_charge_current,
 )
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def frame(can_id: str, payload: str, timestamp: float = 1000.0, direction: str = "R"):
     return parse_candump_line(f"({timestamp:.6f}) can0 {can_id}#{payload} {direction}")
 
 
-def charging_cache(*, max_cell_mv: int) -> VirtualBatteryCache:
+def charging_cache(*, max_cell_mv: int, spread_mv: int = 20) -> VirtualBatteryCache:
     """A charging bank (charge MOS closed) with a configurable top cell."""
 
     cells = (
         max_cell_mv.to_bytes(2, "little")
-        + max(0, max_cell_mv - 20).to_bytes(2, "little")
+        + max(0, max_cell_mv - spread_mv).to_bytes(2, "little")
         + bytes.fromhex("E600E600")
     ).hex().upper()
     cache = VirtualBatteryCache()
@@ -58,14 +62,14 @@ def test_ladder_boundaries():
     assert taper_charge_current(3.549, 100.0, config) == 100.0
     assert taper_charge_current(3.550, 100.0, config) == 8.0
     assert taper_charge_current(3.599, 100.0, config) == 8.0
-    assert taper_charge_current(3.600, 100.0, config) == 4.0
-    assert taper_charge_current(3.629, 100.0, config) == 4.0
-    assert taper_charge_current(3.630, 100.0, config) == 1.5
-    assert taper_charge_current(3.649, 100.0, config) == 1.5
+    assert taper_charge_current(3.600, 100.0, config) == 1.5
+    assert taper_charge_current(3.629, 100.0, config) == 1.5
+    assert taper_charge_current(3.630, 100.0, config) == 0.7
+    assert taper_charge_current(3.649, 100.0, config) == 0.7
     # No 0 A rung: zeroing charge belongs to the 3.65 V stop, which also
     # raises the alarm and blocks the CVL.  The ladder may only throttle.
-    assert taper_charge_current(3.650, 100.0, config) == 1.5
-    assert taper_charge_current(3.700, 100.0, config) == 1.5
+    assert taper_charge_current(3.650, 100.0, config) == 0.7
+    assert taper_charge_current(3.700, 100.0, config) == 0.7
     assert all(cap > 0 for _, cap in config.taper_steps)
 
 
@@ -125,9 +129,11 @@ def test_dbus_model_publishes_the_taper_state():
     model = build_mock_dbus_model(charging_cache(max_cell_mv=3632).snapshot(at=1000.2))
     paths = model["paths"]
 
-    assert paths["/Info/MaxChargeCurrent"] == 1.5
+    assert paths["/Info/MaxChargeCurrent"] == 0.7
     assert paths["/Diagnostics/ChargeTaper"] == 1
-    assert paths["/Diagnostics/Deye/ChargeTaperCap"] == 1.5
+    assert paths["/Diagnostics/Deye/ChargeTaperCap"] == 0.7
+    # The spread the slow top reacts to is published, not just inferred.
+    assert paths["/Diagnostics/Deye/CellSpread"] == 20.0
 
 
 @pytest.mark.parametrize("max_cell_mv", [3500, 3571, 3632, 3650])
@@ -149,18 +155,26 @@ CROSSING = (
 def two_pack_cache(
     *,
     pack2_charge_open: bool = False,
+    pack1_charge_open: bool = False,
     pack2_flags_frame: bool = True,
     per_pack_cells: bool = True,
     pack2_cells_frame: bool = True,
+    pack1_max_mv: int = 3500,
+    pack1_min_mv: int = 3420,
 ) -> VirtualBatteryCache:
     """Pack 1 moderate, pack 2 ahead; the bank frame reports the worst cell."""
 
-    pack1_cells = (3500).to_bytes(2, "little").hex().upper() + "D00CE600E600"
+    pack1_cells = (
+        pack1_max_mv.to_bytes(2, "little").hex().upper()
+        + pack1_min_mv.to_bytes(2, "little").hex().upper()
+        + "E600E600"
+    )
     pack2_cells = (3650).to_bytes(2, "little").hex().upper() + "F00CE600E600"
     bank_cells = (3650).to_bytes(2, "little").hex().upper() + "F00CE600E600"
+    pack1_flags = "0000000000000021" if pack1_charge_open else "0000000000000031"
     pack2_flags = "0000000000000021" if pack2_charge_open else "0000000000000031"
     frames = [
-        frame("110", "0000000000000031", 1000.00),
+        frame("110", pack1_flags, 1000.00),
         frame("351", "48024408FC08E001", 1000.02),
         frame("355", "6400640000000000", 1000.03),
         frame("356", "E6140000E6000000", 1000.04),
@@ -202,7 +216,7 @@ def test_a_charging_fuller_pack_still_throttles_the_bank():
 
     assert policy["charge_taper"]["max_cell_v"] == 3.650
     assert policy["charge_taper"]["active"] is True
-    assert policy["effective_limits"]["ccl_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 0.7
 
 
 def test_a_partial_per_pack_coverage_falls_back_to_the_bank_frame():
@@ -215,7 +229,7 @@ def test_a_partial_per_pack_coverage_falls_back_to_the_bank_frame():
 
     assert policy["charge_taper"]["max_cell_v"] == 3.650
     assert policy["charge_taper"]["active"] is True
-    assert policy["effective_limits"]["ccl_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 0.7
 
 
 def test_a_pack_counted_in_0x364_but_never_seen_is_covered():
@@ -239,7 +253,7 @@ def test_an_unknown_pack_mos_state_counts_as_charging():
 
     assert policy["charge_taper"]["max_cell_v"] == 3.650
     assert policy["charge_taper"]["active"] is True
-    assert policy["effective_limits"]["ccl_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 0.7
 
 
 def test_without_per_pack_cells_the_bank_frame_governs():
@@ -252,7 +266,7 @@ def test_without_per_pack_cells_the_bank_frame_governs():
     assert policy["charge_taper"]["max_cell_v"] == 3.650
     assert policy["charge_taper"]["bank_max_cell_v"] == 3.650
     assert policy["charge_taper"]["active"] is True
-    assert policy["effective_limits"]["ccl_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 0.7
 
 
 def _frames():
@@ -270,16 +284,18 @@ def _policy_at(timestamp: float) -> dict:
 
 
 def test_replay_of_the_real_crossing_window():
-    # Top cell 3.559 V: first rung, the guard publishes 8 A (BMS asked 20).
+    # Top cell 3.559 V: the knee ladder says 8 A, but this bank was carrying a
+    # 126 mV intra-pack spread, so the slow top takes it to 6 A (BMS asked 20).
     policy = _policy_at(929.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.559
+    assert policy["charge_taper"]["spread_mv"] == 126.0
     assert policy["raw_limits"]["ccl_a"] == 20.0
-    assert policy["effective_limits"]["ccl_a"] == 8.0
+    assert policy["effective_limits"]["ccl_a"] == 6.0
 
-    # Runner at 3.649 V: the guard holds 1.5 A, no alarm yet.
+    # Runner at 3.649 V: the last rung holds 0.7 A, no alarm yet.
     policy = _policy_at(1009.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.649
-    assert policy["effective_limits"]["ccl_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 0.7
     assert policy["standard_alarms"]["/Alarms/HighCellVoltage"] == 0
 
     # The 3.651 V sample: the hard stop and alarm win (existing behaviour).
@@ -303,4 +319,175 @@ def test_replay_of_the_real_crossing_window():
     policy = _policy_at(1015.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.578
     assert policy["charge_taper"]["bank_max_cell_v"] == 3.646
-    assert policy["effective_limits"]["ccl_a"] == 8.0
+    # Pack 1 is imbalanced in its own right, so the slow top holds 3 A even
+    # though the knee ladder's first rung would allow 8.
+    assert policy["charge_taper"]["spread_mv"] >= 150.0
+    assert policy["effective_limits"]["ccl_a"] == 3.0
+
+
+def test_ladder_can_be_installed_from_config():
+    # The installer config is a shell string, so the syntax is checked at the
+    # boundary; the ladder itself is still validated by PolicyConfig.
+    steps = parse_step_table("3.55:8, 3.60:1.5,3.63:0.7")
+    assert steps == ((3.55, 8.0), (3.6, 1.5), (3.63, 0.7))
+    assert PolicyConfig(taper_steps=steps).taper_steps == steps
+
+
+def test_a_malformed_ladder_refuses_to_start():
+    for text, message in (
+        ("3.55=8", "is not VALUE:CAP"),
+        ("3.55:eight", "is not two numbers"),
+        ("", "empty"),
+        (", ,", "empty"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            parse_step_table(text)
+    # A syntactically valid but nonsensical ladder must not install either.
+    with pytest.raises(ValueError, match="ascending"):
+        PolicyConfig(taper_steps=parse_step_table("3.60:1.5,3.55:8"))
+
+
+def test_the_installer_passes_the_ladder_through():
+    run = (ROOT / "install" / "service" / "run").read_text()
+    assert "TAPER_STEPS=" in run
+    assert '--taper-steps "$TAPER_STEPS"' in run
+    assert "TAPER_STEPS=" in (ROOT / "install" / "config.example").read_text()
+
+
+def test_a_wide_intra_pack_spread_slows_the_top():
+    # 3.50 V top cell, 120 mV spread, BMS asking 211.6 A: the knee ladder is
+    # silent (below 3.55) but the slow top clamps to 6 A, which is the whole
+    # point - the balancer needs time, not a lower peak.
+    policy = evaluate_policy(
+        charging_cache(max_cell_mv=3500, spread_mv=120).snapshot(at=1000.2)
+    )
+    assert policy["charge_taper"]["spread_mv"] == 120.0
+    assert policy["charge_taper"]["balance_active"] is True
+    assert policy["charge_taper"]["balance_cap_a"] == 6.0
+    assert policy["effective_limits"]["ccl_a"] == 6.0
+
+
+def test_a_wider_spread_slows_it_further():
+    # Above the first rung both mechanisms apply and the lower cap wins.
+    policy = evaluate_policy(
+        charging_cache(max_cell_mv=3550, spread_mv=160).snapshot(at=1000.2)
+    )
+    assert policy["charge_taper"]["balance_cap_a"] == 3.0
+    assert policy["effective_limits"]["ccl_a"] == 3.0
+
+
+def test_a_balanced_pack_keeps_the_bms_request():
+    policy = evaluate_policy(
+        charging_cache(max_cell_mv=3500, spread_mv=40).snapshot(at=1000.2)
+    )
+    assert policy["charge_taper"]["balance_active"] is False
+    assert policy["effective_limits"]["ccl_a"] == 211.6
+
+
+def test_the_slow_top_ignores_a_spread_below_the_balance_threshold():
+    # LFP packs are also spread out at the bottom knee; slowing there costs
+    # charge time and buys the balancer nothing.
+    policy = evaluate_policy(
+        charging_cache(max_cell_mv=3300, spread_mv=300).snapshot(at=1000.2)
+    )
+    assert policy["charge_taper"]["balance_active"] is False
+    assert policy["effective_limits"]["ccl_a"] == 211.6
+
+
+def test_a_nonsense_balance_table_is_refused():
+    with pytest.raises(ValueError, match="ascending spread"):
+        PolicyConfig(balance_spread_steps=((150.0, 3.0), (100.0, 6.0)))
+    with pytest.raises(ValueError, match="never increase"):
+        PolicyConfig(balance_spread_steps=((100.0, 3.0), (150.0, 6.0)))
+    with pytest.raises(ValueError, match="positive"):
+        PolicyConfig(balance_spread_steps=((100.0, 0.0),))
+
+
+def test_the_installer_passes_the_balance_table_through():
+    run = (ROOT / "install" / "service" / "run").read_text()
+    assert "BALANCE_SPREAD_STEPS=" in run
+    assert '--balance-spread-steps "$BALANCE_SPREAD_STEPS"' in run
+    assert "BALANCE_SPREAD_STEPS=" in (ROOT / "install" / "config.example").read_text()
+
+
+def test_an_isolated_pack_cannot_demand_the_slow_top():
+    # Pack 2 is isolated at 3.650 V, so the *bank* maximum clears the 3.45 V
+    # gate.  Pack 1 is charging at 3.30 V with a 120 mV spread - below the
+    # balance threshold, where the balancer does nothing - and must not be
+    # throttled on the isolated pack's say-so.
+    cache = two_pack_cache(
+        pack2_charge_open=True, pack1_max_mv=3300, pack1_min_mv=3180
+    )
+    policy = evaluate_policy(cache.snapshot(at=1000.2))
+    assert policy["charge_taper"]["spread_mv"] == 120.0
+    assert policy["charge_taper"]["balance_active"] is False
+    assert policy["effective_limits"]["ccl_a"] == 211.6
+
+
+def test_no_charging_pack_means_no_spread_to_report():
+    # Both packs isolated: the bank frame still spans 3.46..3.65 V, but there
+    # is no charging pack to describe, so /Diagnostics/Deye/CellSpread must not
+    # invent a cross-pack number.
+    cache = two_pack_cache(
+        pack1_charge_open=True,
+        pack2_charge_open=True,
+        pack1_max_mv=3460,
+        pack1_min_mv=3420,
+    )
+    policy = evaluate_policy(cache.snapshot(at=1000.2))
+    assert policy["charge_taper"]["spread_mv"] is None
+    assert policy["charge_taper"]["balance_active"] is False
+    # Charge is refused for a different reason: the bank's charge MOS is open.
+    assert policy["effective_limits"]["ccl_a"] == 0.0
+
+
+def test_a_zero_cap_is_refused_in_the_knee_ladder():
+    # A 0 A rung blocks charge without the 3.65 V stop, its alarm or the
+    # blocked CVL - the ladder must not be able to create that from config.
+    with pytest.raises(ValueError, match="positive current cap"):
+        PolicyConfig(taper_steps=parse_step_table("3.55:8,3.65:0"))
+
+
+def test_the_slow_top_can_be_switched_off_explicitly():
+    # Empty means "default" (it is what an upgrade without the key gets), so
+    # disabling needs its own token.
+    assert parse_balance_steps("off") == ()
+    assert parse_balance_steps(" none ") == ()
+    assert parse_balance_steps("100:6") == ((100.0, 6.0),)
+    config = PolicyConfig(balance_spread_steps=parse_balance_steps("off"))
+    policy = evaluate_policy(
+        charging_cache(max_cell_mv=3500, spread_mv=200).snapshot(at=1000.2),
+        config=config,
+    )
+    assert config.balance_spread_steps == ()
+    assert policy["charge_taper"]["balance_active"] is False
+
+
+def test_the_two_clamps_compose_as_a_minimum_everywhere():
+    # The knee ladder and the slow top have different inputs and no shared
+    # state, so the only way they can interact is through min().  Prove it
+    # across the whole band: at every (voltage, spread) the published CCL is
+    # exactly what each mechanism alone would demand, whichever is lower -
+    # never a blend, never above either of them, never above the BMS request.
+    config = PolicyConfig()
+    requested = 211.6
+    voltage = 3.30
+    while voltage <= 3.6505:
+        for spread in (20, 99, 100, 149, 150, 220):
+            policy = evaluate_policy(
+                charging_cache(
+                    max_cell_mv=round(voltage * 1000), spread_mv=spread
+                ).snapshot(at=1000.2),
+                config=config,
+            )
+            expected = taper_charge_current(voltage, requested, config)
+            if voltage >= config.balance_start_cell_v:
+                balance = 6.0 if spread >= 100 else None
+                if spread >= 150:
+                    balance = 3.0
+                if balance is not None:
+                    expected = min(expected, balance)
+            published = policy["effective_limits"]["ccl_a"]
+            assert published == expected, (voltage, spread, published, expected)
+            assert published <= requested
+        voltage = round(voltage + 0.005, 3)

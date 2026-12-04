@@ -36,7 +36,7 @@ from .can_keepalive import (
     KeepaliveTransmitter,
 )
 from .decoder import MAX_PACKS
-from .policy import PolicyConfig
+from .policy import PolicyConfig, parse_balance_steps, parse_step_table
 from .venus_discovery import VebusLocator, read_vebus_voltage
 from .venus_instance import (
     BATTERY_SERVICE_SETTING,
@@ -535,8 +535,47 @@ def _resolve_instance(
     return resolution
 
 
+def _policy_config(arguments: argparse.Namespace) -> PolicyConfig:
+    """Build the policy config, refusing a bad table before any resource opens.
+
+    Parsing here rather than after the CAN socket and the watchdog threads
+    start means a typo in the install config fails without leaking a socket
+    or a thread.
+    """
+
+    config = PolicyConfig(
+        product_id=PRODUCT_ID, device_instance=arguments.device_instance
+    )
+    if arguments.taper_steps:
+        # Fail fast on a typo: a malformed ladder must stop the service, not
+        # leave the runner cell unthrottled.
+        config = replace(config, taper_steps=parse_step_table(arguments.taper_steps))
+    if arguments.balance_spread_steps:
+        config = replace(
+            config,
+            balance_spread_steps=parse_balance_steps(arguments.balance_spread_steps),
+        )
+    if arguments.cell_count:
+        # A configured count is authoritative.  It used to be only a fallback,
+        # so a wide cell spread could still override it (issue #15).
+        config = config.with_cell_count(arguments.cell_count)
+    # The installed ladder is not readable anywhere else on the GX, so say it
+    # once at startup: the operator needs to see that a config edit took
+    # effect, and the default table without one.
+    logging.info(
+        "charge taper ladder: %s; balance slow top: %s",
+        ", ".join(f"{voltage:g}V->{cap:g}A" for voltage, cap in config.taper_steps),
+        ", ".join(
+            f"{spread:g}mV->{cap:g}A" for spread, cap in config.balance_spread_steps
+        )
+        or "off",
+    )
+    return config
+
+
 def run(arguments: argparse.Namespace) -> int:
     _validate(arguments)
+    config = _policy_config(arguments)
     if not VELIB_PATH.is_dir():
         raise RuntimeError(f"Venus velib_python path not found: {VELIB_PATH}")
 
@@ -561,13 +600,6 @@ def run(arguments: argparse.Namespace) -> int:
     )
     transmitter.start()
     vebus = VebusLocator(explicit=arguments.vebus_service, clock=time.monotonic)
-    config = PolicyConfig(
-        product_id=PRODUCT_ID, device_instance=arguments.device_instance
-    )
-    if arguments.cell_count:
-        # A configured count is authoritative.  It used to be only a fallback,
-        # so a wide cell spread could still override it (issue #15).
-        config = config.with_cell_count(arguments.cell_count)
     core = VenusPublisherCore(policy_config=config)
     runtime_clock = RuntimeClock()
     service = None
@@ -763,6 +795,22 @@ def build_parser() -> argparse.ArgumentParser:
         "never measured. When omitted the count is measured once at startup "
         "and only accepted if exactly one count fits the cell voltages; "
         "otherwise 16 is assumed until one does",
+    )
+    parser.add_argument(
+        "--taper-steps",
+        default=None,
+        help="charge-current ladder as V:A pairs, e.g. 3.55:8,3.60:1.5,3.63:0.7. "
+        "Overrides the built-in table; ascending voltages, caps must never "
+        "increase, no zero cap.  Install it through TAPER_STEPS in the "
+        "service config.",
+    )
+    parser.add_argument(
+        "--balance-spread-steps",
+        default=None,
+        help="balance slow top as mV:A pairs, e.g. 100:6,150:3. Above 3.45 V/cell "
+        "a wider intra-pack spread clamps the published CCL further, to give the "
+        "passive balancer time. 'off' or 'none' disables it; an empty value "
+        "keeps the built-in default.",
     )
     parser.add_argument("--log-level", default="INFO")
     return parser

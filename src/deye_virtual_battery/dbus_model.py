@@ -156,6 +156,12 @@ def build_mock_dbus_model(
         "/Diagnostics/Deye/ChargeTaperCap": (
             policy["charge_taper"]["cap_a"] if ready else None
         ),
+        # Widest intra-pack cell spread in mV - the quantity the balance-aware
+        # slow top reacts to.  Published so the operator can watch it shrink
+        # over weeks instead of inferring it from two cell voltages.
+        "/Diagnostics/Deye/CellSpread": (
+            policy["charge_taper"]["spread_mv"] if ready else None
+        ),
         # 0x351 frames whose limits were refused, such as the all-zero frame
         # some parallel banks interleave with the real one.  The published
         # limits keep the last accepted frame's values meanwhile.

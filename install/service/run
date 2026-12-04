@@ -13,6 +13,8 @@ AUTO_DEVICE_INSTANCE=0
 DEVICE_SETTINGS_ID=
 MODEL=
 CELL_COUNT=
+TAPER_STEPS=
+BALANCE_SPREAD_STEPS=
 VEBUS_SERVICE=
 QUALIFICATION_SECONDS=10
 LOG_LEVEL=INFO
@@ -32,6 +34,8 @@ set -- \
 [ -n "$VEBUS_SERVICE" ] && set -- "$@" --vebus-service "$VEBUS_SERVICE"
 [ -n "$MODEL" ] && set -- "$@" --model "$MODEL"
 [ -n "$CELL_COUNT" ] && set -- "$@" --cell-count "$CELL_COUNT"
+[ -n "$TAPER_STEPS" ] && set -- "$@" --taper-steps "$TAPER_STEPS"
+[ -n "$BALANCE_SPREAD_STEPS" ] && set -- "$@" --balance-spread-steps "$BALANCE_SPREAD_STEPS"
 
 # The keepalive transmitter stays inert unless the operator has explicitly
 # handed CAN ownership over with install/service/handoff-can-owner, which

@@ -273,8 +273,9 @@ structure above, so it is kept as a loose observation.
 **Implemented, evidence-backed.** `system.substate_raw`-style honesty: the
 guard only ever LOWERS what the battery requested. When the highest cell
 approaches the LFP knee, the published CCL is clamped by a ladder (default
-`3.55/3.60/3.63 V -> 8/4/1.5 A`, a `PolicyConfig` field - no install-time
-knob exists yet); below the first rung the BMS request passes untouched,
+`3.55/3.60/3.63 V -> 8/1.5/0.7 A`, a `PolicyConfig` field, overridable with
+`TAPER_STEPS` in the service config); below the first rung the BMS request
+passes untouched,
 and the hard 3.65 V stop + alarm keep their semantics. The ladder has no
 0 A rung on purpose: a taper-induced zero would block charge without the
 stop, the alarm or the blocked-charge CVL, so zeroing stays the stop's job.
@@ -288,10 +289,21 @@ reached (observed live: pack 2's top cell read 3.651 V at 22:42:49 UTC on
 window around the crossing ships as
 `tests/data/policy/deye-se-f5p2-crossing-window.log`, thinned to one frame
 per id every 2 s, and is replayed by
-`tests/test_charge_taper.py`: at 3.559 V the guard publishes 8 A, at
-3.649 V it holds 1.5 A, at 3.651 V the existing stop and alarm win, and
+`tests/test_charge_taper.py`: at 3.559 V the ladder allows 8 A but the
+126 mV slow top publishes 6 A, at 3.649 V it holds 0.7 A, at 3.651 V the
+existing stop and alarm win, and
 once the stop clears the guard re-engages at whatever cap the cells
 demand.
+
+A balance-aware slow top sits beside the ladder: above 3.45 V/cell a wide
+intra-pack spread clamps the published CCL further (default `100 mV -> 6 A`,
+`150 mV -> 3 A`, `BALANCE_SPREAD_STEPS`, per-pack and only for packs that
+are accepting charge). It exists because the ladder alone cannot help an
+imbalanced bank: the preserved crossing window carries a 126 mV intra-pack
+spread, wide enough that the runner cell reaches the 3.65 V stop while the
+bank is still well below its ceiling - no non-zero cap can hold it there.
+Slowing the top does not move the peak much; it buys the passive balancer
+time, which is the only thing that shrinks the spread.
 
 The ladder is stateless - recomputed from the current cell maximum every
 frame - so a charge window truncated by a blackout simply resumes at the
