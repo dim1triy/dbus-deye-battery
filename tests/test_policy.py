@@ -263,3 +263,61 @@ def test_mock_dbus_does_not_publish_stale_derived_capacity_as_zero():
     assert paths["/Soc"] is None
     assert paths["/Capacity"] is None
     assert paths["/ConsumedAmphours"] is None
+
+
+# --- which source raised /Alarms/HighCellVoltage -------------------------
+# The driver's own measured threshold and the Deye condition tables publish
+# the same standard path, so the GUI (and VRM, and HA) cannot tell them apart.
+# The diagnostics path names the source: ours needs balancing/taper work, the
+# vendor's is a protection the BMS raised itself.
+
+
+def _with_cell_max(cache: VirtualBatteryCache, millivolts: int) -> VirtualBatteryCache:
+    payload = bytearray(8)
+    payload[0:2] = millivolts.to_bytes(2, "little")
+    payload[2:4] = (millivolts - 15).to_bytes(2, "little")
+    payload[4:6] = b"\xe6\x00"
+    payload[6:8] = b"\xe6\x00"
+    cache.apply_all([frame("200", payload.hex(), 1000.20)])
+    return cache
+
+
+def test_high_cell_alarm_source_names_the_policy_threshold():
+    cache = _with_cell_max(baseline_cache(charging_allowed=True), 3651)
+    policy = evaluate_policy(cache.snapshot(at=1000.25))
+    assert policy["standard_alarms"]["/Alarms/HighCellVoltage"] == 2
+    assert policy["high_cell_alarm_sources"] == ["policy_threshold"]
+
+
+def test_high_cell_alarm_source_names_the_deye_condition():
+    cache = baseline_cache(charging_allowed=True)
+    cache.apply_all([frame("110", condition_payload(1, 0), 1000.20)])
+    policy = evaluate_policy(cache.snapshot(at=1000.25))
+    assert policy["standard_alarms"]["/Alarms/HighCellVoltage"] == 2
+    assert policy["high_cell_alarm_sources"] == ["deye:cell_over_voltage"]
+
+
+def test_high_cell_alarm_source_reports_both_sources():
+    cache = _with_cell_max(baseline_cache(charging_allowed=True), 3652)
+    cache.apply_all([frame("110", condition_payload(1, 0), 1000.21)])
+    policy = evaluate_policy(cache.snapshot(at=1000.25))
+    assert policy["high_cell_alarm_sources"] == [
+        "policy_threshold",
+        "deye:cell_over_voltage",
+    ]
+
+
+def test_high_cell_alarm_source_is_empty_without_an_alarm():
+    policy = evaluate_policy(baseline_cache(charging_allowed=True).snapshot(at=1000.2))
+    assert policy["high_cell_alarm_sources"] == []
+
+
+def test_dbus_publishes_the_high_cell_alarm_source():
+    cache = baseline_cache(charging_allowed=True)
+    cache.apply_all([frame("110", condition_payload(1, 0), 1000.20)])
+    paths = build_mock_dbus_model(cache.snapshot(at=1000.25))["paths"]
+    assert paths["/Diagnostics/Alarms/HighCellVoltageSource"] == "deye:cell_over_voltage"
+    # No source, no alarm: an empty string, never None, so a reader can tell
+    # "nothing fired" from "this build does not publish the path".
+    quiet = build_mock_dbus_model(baseline_cache().snapshot(at=1000.2))["paths"]
+    assert quiet["/Diagnostics/Alarms/HighCellVoltageSource"] == ""

@@ -27,6 +27,8 @@ VALUES = """/Dc/0/Voltage=53.6
 /Diagnostics/ChargeTaper=0
 /Diagnostics/Deye/ChargeTaperCap=0.7
 /Alarms/HighCellVoltage=0
+/Diagnostics/Alarms/HighCellVoltageSource=
+/Diagnostics/Deye/ActiveConditions=
 /Diagnostics/Pack/1/BalanceMask=8738
 /Diagnostics/Pack/2/BalanceMask=17411
 /Ac/ActiveIn/ActiveInput=value = 0
@@ -36,7 +38,7 @@ VALUES = """/Dc/0/Voltage=53.6
 """
 
 
-def _device(root: Path) -> None:
+def _device(root: Path, values: str = VALUES) -> None:
     binary = root / "bin"
     binary.mkdir()
     (binary / "dbus").write_text(
@@ -53,7 +55,7 @@ def _device(root: Path) -> None:
     data = root / "data" / "deye-virtual-battery"
     data.mkdir(parents=True)
     (data / "config").write_text("SERVICE_NAME=com.victronenergy.battery.deye_lv\n")
-    (root / "values").write_text(VALUES)
+    (root / "values").write_text(values)
 
 
 def _run(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -100,12 +102,36 @@ def test_csv_rows_carry_a_header_and_the_raw_values(tmp_path):
     assert finished.returncode == 0, finished.stderr
     lines = target.read_text().splitlines()
     assert lines[0].startswith("epoch,time,batt_v,batt_a")
+    assert lines[0].endswith(",hcv_src,cond")
     assert len(lines) == 2
     assert lines[1].split(",")[2] == "53.6"
     # cell_max - cell_min in mV, kept beside the two cells it comes from
     assert lines[1].split(",")[7] == "2"
     assert lines[1].split(",")[8] == "57.2"
-    assert lines[1].split(",")[14:] == ["8738", "17411"]
+    assert lines[1].split(",")[14:] == ["8738", "17411", "-", "-"]
+
+
+def test_the_alarm_source_is_named_beside_the_alarm(tmp_path):
+    """A red alarm has two possible sources; the row must say which one."""
+    values = VALUES.replace("/Alarms/HighCellVoltage=0", "/Alarms/HighCellVoltage=2")
+    values = values.replace(
+        "/Diagnostics/Alarms/HighCellVoltageSource=",
+        "/Diagnostics/Alarms/HighCellVoltageSource=deye:cell_over_voltage",
+    )
+    values = values.replace(
+        "/Diagnostics/Deye/ActiveConditions=",
+        "/Diagnostics/Deye/ActiveConditions=cell_over_voltage, cell_voltage_difference_high",
+    )
+    _device(tmp_path, values)
+    target = tmp_path / "run.csv"
+    finished = _run(tmp_path, "-o", str(target))
+    assert finished.returncode == 0, finished.stderr
+    assert "alarm source: deye:cell_over_voltage" in finished.stdout
+    assert "conditions:   cell_over_voltage, cell_voltage_difference_high" in finished.stdout
+    row = target.read_text().splitlines()[1].split(",")
+    assert row[-2] == "deye:cell_over_voltage"
+    # The condition list is ", "-joined on D-Bus; commas would split the field.
+    assert row[-1] == "cell_over_voltage; cell_voltage_difference_high"
 
 
 def test_an_unknown_argument_is_refused(tmp_path):

@@ -113,14 +113,14 @@ val() {
 
 if [ -n "$out" ]; then
     if [ ! -s "$out" ]; then
-        header="epoch,time,batt_v,batt_a,soc,cell_min,cell_max,spread,cvl,ccl_raw,ccl_pub,taper,cap,alarm,bal1,bal2"
-        [ "$with_ac" = "1" ] && header="$header,ain,vac,fac,iac"
+        header="epoch,time,batt_v,batt_a,soc,cell_min,cell_max,spread,cvl,ccl_raw,ccl_pub,taper,cap,alarm,bal1,bal2,hcv_src,cond"
+        [ "$with_ac" = "1" ] && header="epoch,time,batt_v,batt_a,soc,cell_min,cell_max,spread,cvl,ccl_raw,ccl_pub,taper,cap,alarm,bal1,bal2,ain,vac,fac,iac,hcv_src,cond"
         printf '%s\n' "$header" >> "$out"
     fi
 fi
 
 if [ "$with_ac" = "1" ]; then
-    printf '%-8s %7s %7s %5s %8s %8s %6s %7s %7s %7s %5s %6s %5s %5s %6s %5s %6s %6s %6s\n' \
+    printf '%-8s %7s %7s %5s %8s %8s %6s %7s %7s %7s %5s %6s %5s %5s %6s %5s %6s %5s %6s\n' \
         time batt_v batt_a soc cell_min cell_max spread cvl ccl_raw ccl_pub taper cap \
         alarm bal1 bal2 ain vac fac iac
 else
@@ -143,6 +143,10 @@ while :; do
     taper=$(val "$SERVICE" /Diagnostics/ChargeTaper)
     cap=$(val "$SERVICE" /Diagnostics/Deye/ChargeTaperCap)
     alarm=$(val "$SERVICE" /Alarms/HighCellVoltage)
+    # Why the alarm is red: our own measured threshold and the Deye condition
+    # tables share /Alarms/HighCellVoltage, and the two need different action.
+    hcv_src=$(val "$SERVICE" /Diagnostics/Alarms/HighCellVoltageSource)
+    conds=$(val "$SERVICE" /Diagnostics/Deye/ActiveConditions)
     # Balance masks of the first two packs: a non-zero mask at standstill is
     # the observable answer to "does the balancer work without charge current".
     bal1=$(val "$SERVICE" /Diagnostics/Pack/1/BalanceMask)
@@ -170,7 +174,21 @@ while :; do
         line="$line $(printf '%5s %6s %5s %6s' "$ain" "$(num "$vac" 1)" "$(num "$fac" 2)" "$(num "$iac" 2)")"
         csv="$csv,$ain,$vac,$fac,$iac"
     fi
+    # Commas inside a field would break the CSV: ActiveConditions is published
+    # as a ", "-joined list.
+    csv="$csv,$(printf '%s' "$hcv_src" | tr ',' ';'),$(printf '%s' "$conds" | tr ',' ';')"
     printf '%s\n' "$line"
+    case $alarm in
+        1|2)
+            # One extra line, only while it matters: the red alarm alone does
+            # not say whether we measured 3.65 V or the Deye raised its own bit.
+            printf '         alarm source: %s\n' "$hcv_src"
+            case $conds in
+                ""|-) ;;
+                *) printf '         conditions:   %s\n' "$conds" ;;
+            esac
+            ;;
+    esac
     [ -n "$out" ] && printf '%s\n' "$csv" >> "$out"
 
     taken=$((taken + 1))

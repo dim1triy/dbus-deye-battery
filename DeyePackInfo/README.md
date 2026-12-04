@@ -42,6 +42,14 @@ explains a grid dropout). The `spread` column is the bank aggregate
 balance masks — a non-zero mask at standstill is the observable answer to
 "does the balancer work without charge current".
 
+A red `HighCellVoltage` has two possible sources that share one D-Bus path:
+this driver's own measured threshold and the Deye condition tables. While the
+alarm is up, `watch.sh` prints a second line naming the source
+(`alarm source: deye:cell_over_voltage | policy_threshold`) together with the
+pack's active conditions, and the CSV carries them as the `hcv_src` and `cond`
+columns — that is the difference between "balance the pack" and "the BMS
+raised its own protection".
+
 ```sh
 sh DeyePackInfo/watch.sh                      # every 5 s
 sh DeyePackInfo/watch.sh -n 2 --ac            # faster, with the AC input columns

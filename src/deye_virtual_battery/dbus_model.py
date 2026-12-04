@@ -255,6 +255,13 @@ def build_mock_dbus_model(
             if ready and isinstance(active_conditions, list)
             else None
         ),
+        # Our measured cell threshold and the Deye condition tables publish the
+        # SAME /Alarms/HighCellVoltage path, so a red alarm in the GUI does not
+        # say whose criterion fired.  Name the sources here; "+" (not ",") keeps
+        # the value safe for the console tools' CSV output.
+        "/Diagnostics/Alarms/HighCellVoltageSource": (
+            "+".join(policy["high_cell_alarm_sources"]) if ready else None
+        ),
     }
     paths["/Diagnostics/Bank/PackCount"] = pack_count
     paths["/Diagnostics/Bank/PacksOnline"] = len(_effective(fields, "bank.packs_online") or ())
