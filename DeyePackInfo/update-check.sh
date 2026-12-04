@@ -12,7 +12,8 @@
 # those, then the service and D-Bus state they should produce.
 #
 # Read-only.  Exit code = number of failed checks (0 = the driver runs now and
-# will come back on its own; warnings never fail the run).  Run verify.sh for
+# will come back on its own; warnings never fail the run; a usage error
+# exits 64, so it cannot be mistaken for "two checks failed").  Run verify.sh for
 # the data acceptance of a live install.  Every result, and what to do about
 # it, is in DeyePackInfo/README.md under "If a check fails".
 set -u
@@ -37,7 +38,7 @@ usage() {
 case ${1:-} in
     "") ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
+    *) echo "unknown argument: $1" >&2; usage; exit 64 ;;
 esac
 
 # The installer writes SERVICE_NAME and CAN_INTERFACE here; honour both.
@@ -103,7 +104,10 @@ if [ -f "$RCLOCAL" ]; then
             "$RCLOCAL")
         if [ -n "${mention_line:-}" ] && [ -n "${exit_line:-}" ] \
             && [ "$exit_line" -lt "$mention_line" ]; then
-            warn "the driver block starts at line $mention_line, after an 'exit' at line $exit_line - it never runs"
+            # The exact silent breakage this script exists for: the block is
+            # there, the eye sees it, and it never runs.  The >> append
+            # footgun produces precisely this.
+            fail "the driver block starts at line $mention_line, after an 'exit' at line $exit_line - it never runs, autostart will NOT return after a reboot"
         fi
     else
         fail "$RCLOCAL has no active driver block - autostart will NOT return after a reboot"
@@ -143,16 +147,22 @@ fi
 sec "2. Service"
 sstat=$(svstat "$SERVICE_LINK" 2>/dev/null)
 case $sstat in
-    *"up (pid "*) pass "service: $sstat" ;;
+    *"up (pid "*,*"want down"*)
+        fail "service is up but wants down (a stop request is pending): $sstat" ;;
+    *"up (pid "* ) pass "service: $sstat" ;;
     "")           fail "svstat returned nothing - is this a Venus OS device?" ;;
     *down*)       fail "service is down: $sstat" ;;
     *)            fail "unexpected svstat output: $sstat" ;;
 esac
+# Only judge the uptime of a service that is actually up: a down service
+# already failed above, and "young uptime (?s)" on top of it is noise.
 sage=$(printf '%s' "$sstat" | sed -n 's/.*up (pid [0-9][0-9]*) \([0-9][0-9]*\) seconds.*/\1/p')
-if [ -n "$sage" ] && [ "$sage" -gt 300 ]; then
-    pass "uptime ${sage}s - no crash-looping"
-else
-    warn "young uptime (${sage:-?}s) - if it repeats across runs the service is crash-looping"
+if [ -n "$sage" ]; then
+    if [ "$sage" -gt 300 ]; then
+        pass "uptime ${sage}s - no crash-looping"
+    else
+        warn "young uptime (${sage}s) - if it repeats across runs the service is crash-looping"
+    fi
 fi
 
 sec "3. D-Bus state"
@@ -184,20 +194,29 @@ line "pack 1 firmware marker" "$(val /Diagnostics/Pack/1/FirmwareMarker)"
 sec "4. CAN interface"
 if command -v ip >/dev/null 2>&1; then
     details=$(ip -details link show "$CAN_IFACE" 2>/dev/null)
-    if [ -z "$details" ]; then
+    plain=$(ip link show "$CAN_IFACE" 2>/dev/null)
+    if [ -z "$details" ] && [ -z "$plain" ]; then
         fail "$CAN_IFACE not found - a v3.70+ update re-numbers CAN buses; run detect-can-interface.sh"
         info "interfaces present: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
     else
-        case $details in
+        # BusyBox ip has no -details (it rejects the flag outright); fall
+        # back to the plain listing rather than reporting a missing bus.
+        state=$details
+        [ -n "$state" ] || state=$plain
+        case $state in
             *UP*) pass "$CAN_IFACE exists and is up" ;;
             *)    warn "$CAN_IFACE exists but is down" ;;
         esac
-        bitrate=$(printf '%s' "$details" | grep -o 'bitrate [0-9][0-9]*' | sed 's/bitrate //')
-        case ${bitrate:-} in
-            "")      warn "$CAN_IFACE: bitrate not reported (the Deye bus runs at 500000)" ;;
-            500000)  info "$CAN_IFACE bitrate 500000" ;;
-            *)       warn "$CAN_IFACE bitrate $bitrate - the Deye bus runs at 500000" ;;
-        esac
+        if [ -n "$details" ]; then
+            bitrate=$(printf '%s' "$details" | grep -o 'bitrate [0-9][0-9]*' | sed 's/bitrate //')
+            case ${bitrate:-} in
+                "")      warn "$CAN_IFACE: bitrate not reported (the Deye bus runs at 500000)" ;;
+                500000)  info "$CAN_IFACE bitrate 500000" ;;
+                *)       warn "$CAN_IFACE bitrate $bitrate - the Deye bus runs at 500000" ;;
+            esac
+        else
+            info "$CAN_IFACE: bitrate not reported (ip without -details); the Deye bus runs at 500000"
+        fi
     fi
 else
     warn "'ip' not available - CAN interface check skipped"
@@ -262,7 +281,7 @@ if [ -r "$HANDOFF" ]; then
         *) info "handoff: $last" ;;
     esac
 elif [ -f "$DRIVER/can-tx-enabled" ] && [ "${feature:-}" = "1" ] && [ "${owner:-}" != "1" ]; then
-    warn "CAN TX is armed but no boot-handoff log exists and the driver does not own the bus - run $DRIVER/service/handoff-can-owner"
+    warn "CAN TX is enabled (marker present) but no boot-handoff log exists and the driver does not own the bus - run $DRIVER/service/handoff-can-owner"
 fi
 
 sec "6. Platform"

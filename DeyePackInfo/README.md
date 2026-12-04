@@ -103,7 +103,7 @@ run. A Venus update reboots the GX, and VE.Bus keeps its last BMS limits for
 | `/service/… is a real directory` | a manual install left a directory behind; `rc.local` only starts a symlink | remove it, then create the symlink |
 | `/service/… points to …` | the link points somewhere else | `ln -sfn /data/deye-virtual-battery/service /service/deye-virtual-battery` |
 | `no …/config` | defaults are in use (`SERVICE_NAME`, `CAN_INTERFACE`) | `cp install/config.example /data/deye-virtual-battery/config` and edit |
-| `no .backup-src-*` | nothing to roll back to | before the next install: `cp -a src .manual-src-<stamp>` |
+| `no .backup-src-*` | nothing to roll back to | before the next install: `cp -a /data/deye-virtual-battery/src /data/deye-virtual-battery/.backup-src-manual-$(date -u +%Y%m%dT%H%M%SZ)` (the `\`-prefixed name is what this check and the rollback recipe look for) |
 | `service is down` | runit is not supervising it, or it crash-loops | `tail -n 20` the log; `svc -u`; roll back if the log shows a traceback |
 | `young uptime` | restarted recently — normal right after an install or reboot | rerun later; the same warning on every run means a crash loop |
 | `cannot confirm the service in 'dbus -y' listing` | the CLI list form is not available on this build | ignore it when `/Connected` passes |
