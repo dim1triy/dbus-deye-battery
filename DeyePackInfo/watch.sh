@@ -35,7 +35,7 @@
 #                     standstill answers "does the balancer work without
 #                     charge current"; 0 or - = no pack / no balancing
 #
-# One sample is about a dozen dbus -y calls and each one spawns a Python
+# One sample is 14 dbus -y calls (18 with --ac) and each one spawns a Python
 # process on the GX, so 5 s is the comfortable default; below ~2 s the columns
 # are older than the interval.
 set -u

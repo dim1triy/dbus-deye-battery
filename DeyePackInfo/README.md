@@ -57,11 +57,36 @@ sh DeyePackInfo/watch.sh -o /data/tmp/run.log # also append CSV rows
 sh DeyePackInfo/watch.sh -c 30                # stop after 30 samples
 ```
 
-Every sample costs about a dozen `dbus -y` calls, and each call spawns a
+Every sample costs 14 `dbus -y` calls (18 with `--ac`), and each call spawns a
 Python process on the GX, so 5 s is the comfortable default; below ~2 s the
 columns are older than the interval. The CSV keeps the raw values
 (`epoch,time,batt_v,batt_a,...`) for later analysis; the table only rounds
 them for reading. Read-only.
+
+## `snapshot.py` — the same row, read in one process
+
+`watch.sh` spawns a fresh Python interpreter for every `dbus -y` call, which is
+why one sample spans ~16 s and its columns can belong to different frames.
+`snapshot.py` opens the bus once and reads every path in that single process:
+one sample costs an interpreter start plus a dozen millisecond round-trips,
+i.e. roughly a second instead of sixteen, and the columns describe one moment.
+
+```sh
+python3 DeyePackInfo/snapshot.py            # one table row (same columns as watch.sh)
+python3 DeyePackInfo/snapshot.py --csv      # one CSV row
+python3 DeyePackInfo/snapshot.py --header   # the CSV header
+python3 DeyePackInfo/snapshot.py --ac       # + the AC input columns
+python3 DeyePackInfo/snapshot.py --loop 1 --count 10   # steady 1 Hz, ten samples
+```
+
+`--loop N` is the gap between samples, so the columns of a row always belong to
+one moment; `--count 0` (the default) means "until stopped". The CSV header and
+order match `watch.sh`, so one file can mix both writers. `-o PATH` appends to a
+file and exits 2 with a message when the path is not writable (an unplugged USB
+stick), instead of the traceback loop a shell wrapper would produce. An invalid
+D-Bus slot prints `-`: Venus exports "no value" as an empty `dbus.Array`, which
+must never be stringified into a column. Keep `watch.sh` for the
+zero-dependency view when Python on the GX is what broke.
 
 ## `verify.sh` — acceptance check of a live install
 
