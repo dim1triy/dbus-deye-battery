@@ -397,9 +397,13 @@ string. The driver exposes the raw value as
 `identity.pack_software_version_raw` (`752` and `1520` respectively); replay a
 capture through `tools/validate_real_captures.py` to read yours.
 `tools/analyze-0x400.py` and `tools/analyze-perpack.py` summarise the
-0x400-family and per-pack traffic of the same captures, and `DeyePackInfo/`
-holds the dbus-only console tools (`pack-info.sh`, `verify.sh`, `gx-info.sh`)
-for a live GX — no GUI engine required.
+0x400-family and per-pack traffic of the same captures,
+`tools/analyze-charge-envelope.py` turns a charge-window CSV from
+`DeyePackInfo/watch.sh` or `DeyePackInfo/snapshot.py` into the bank-voltage to
+top-cell relation (what charge voltage keeps the runner below 3.55 / 3.60 V),
+and `DeyePackInfo/` holds the dbus-only console tools (`pack-info.sh`,
+`verify.sh`, `gx-info.sh`, `snapshot.py`) for a live GX — no GUI engine
+required.
 
 The change is sharply visible in a recording: on this system the app reported
 the OTA in progress at 18:07 UTC and the new version word appeared on the CAN
