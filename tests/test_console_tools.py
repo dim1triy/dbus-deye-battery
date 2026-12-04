@@ -18,6 +18,7 @@ CONSOLE_TOOLS = [
     "DeyePackInfo/pack-info.sh",
     "DeyePackInfo/verify.sh",
     "DeyePackInfo/gx-info.sh",
+    "DeyePackInfo/watch.sh",
 ]
 
 

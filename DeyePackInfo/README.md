@@ -30,6 +30,31 @@ Notes on the data itself:
   Cell ID paths do not exist: the Deye extrema frames carry voltages but
   no cell identifiers.
 
+## `watch.sh` — live battery and charge-current monitor
+
+One line per sample: bank voltage and current, SOC, cell extremes and their
+spread in mV, the CVL the driver publishes, the BMS request beside the
+published CCL, the knee-guard state and its cap, the high-cell alarm — and
+with `--ac` the input state, voltage, frequency and current (that is what
+explains a grid dropout). The `spread` column is the bank aggregate
+(max cell minus min cell); the per-pack figure the slow top reacts to is
+`/Diagnostics/Deye/CellSpread`. The `bal1`/`bal2` columns carry the packs'
+balance masks — a non-zero mask at standstill is the observable answer to
+"does the balancer work without charge current".
+
+```sh
+sh DeyePackInfo/watch.sh                      # every 5 s
+sh DeyePackInfo/watch.sh -n 2 --ac            # faster, with the AC input columns
+sh DeyePackInfo/watch.sh -o /data/tmp/run.log # also append CSV rows
+sh DeyePackInfo/watch.sh -c 30                # stop after 30 samples
+```
+
+Every sample costs about a dozen `dbus -y` calls, and each call spawns a
+Python process on the GX, so 5 s is the comfortable default; below ~2 s the
+columns are older than the interval. The CSV keeps the raw values
+(`epoch,time,batt_v,batt_a,...`) for later analysis; the table only rounds
+them for reading. Read-only.
+
 ## `verify.sh` — acceptance check of a live install
 
 One-shot verification of a running test build: it reads D-Bus and writes
