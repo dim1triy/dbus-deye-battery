@@ -210,7 +210,7 @@ it.
 
 Beside the ladder there is a balance-aware slow top: above 3.45 V/cell a wide
 intra-pack spread clamps the published CCL further (default
-`100 mV -> 6 A`, `150 mV -> 3 A`, `BALANCE_SPREAD_STEPS`). It is not a safety
+`100 mV -> 4 A`, `150 mV -> 2 A`, `BALANCE_SPREAD_STEPS`). It is not a safety
 limit - the 3.65 V stop is - but an imbalanced pack defeats the ladder: a
 runner 150 mV above its siblings reaches 3.65 V while the bank is still far
 below CVL, and the passive balancer only works while the pack is charging

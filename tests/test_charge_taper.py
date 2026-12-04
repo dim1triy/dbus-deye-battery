@@ -285,12 +285,12 @@ def _policy_at(timestamp: float) -> dict:
 
 def test_replay_of_the_real_crossing_window():
     # Top cell 3.559 V: the knee ladder says 8 A, but this bank was carrying a
-    # 126 mV intra-pack spread, so the slow top takes it to 6 A (BMS asked 20).
+    # 126 mV intra-pack spread, so the slow top takes it to 4 A (BMS asked 20).
     policy = _policy_at(929.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.559
     assert policy["charge_taper"]["spread_mv"] == 126.0
     assert policy["raw_limits"]["ccl_a"] == 20.0
-    assert policy["effective_limits"]["ccl_a"] == 6.0
+    assert policy["effective_limits"]["ccl_a"] == 4.0
 
     # Runner at 3.649 V: the last rung holds 0.7 A, no alarm yet.
     policy = _policy_at(1009.5)
@@ -319,10 +319,10 @@ def test_replay_of_the_real_crossing_window():
     policy = _policy_at(1015.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.578
     assert policy["charge_taper"]["bank_max_cell_v"] == 3.646
-    # Pack 1 is imbalanced in its own right, so the slow top holds 3 A even
+    # Pack 1 is imbalanced in its own right, so the slow top holds 2 A even
     # though the knee ladder's first rung would allow 8.
     assert policy["charge_taper"]["spread_mv"] >= 150.0
-    assert policy["effective_limits"]["ccl_a"] == 3.0
+    assert policy["effective_limits"]["ccl_a"] == 2.0
 
 
 def test_ladder_can_be_installed_from_config():
@@ -356,15 +356,15 @@ def test_the_installer_passes_the_ladder_through():
 
 def test_a_wide_intra_pack_spread_slows_the_top():
     # 3.50 V top cell, 120 mV spread, BMS asking 211.6 A: the knee ladder is
-    # silent (below 3.55) but the slow top clamps to 6 A, which is the whole
+    # silent (below 3.55) but the slow top clamps to 4 A, which is the whole
     # point - the balancer needs time, not a lower peak.
     policy = evaluate_policy(
         charging_cache(max_cell_mv=3500, spread_mv=120).snapshot(at=1000.2)
     )
     assert policy["charge_taper"]["spread_mv"] == 120.0
     assert policy["charge_taper"]["balance_active"] is True
-    assert policy["charge_taper"]["balance_cap_a"] == 6.0
-    assert policy["effective_limits"]["ccl_a"] == 6.0
+    assert policy["charge_taper"]["balance_cap_a"] == 4.0
+    assert policy["effective_limits"]["ccl_a"] == 4.0
 
 
 def test_a_wider_spread_slows_it_further():
@@ -372,8 +372,8 @@ def test_a_wider_spread_slows_it_further():
     policy = evaluate_policy(
         charging_cache(max_cell_mv=3550, spread_mv=160).snapshot(at=1000.2)
     )
-    assert policy["charge_taper"]["balance_cap_a"] == 3.0
-    assert policy["effective_limits"]["ccl_a"] == 3.0
+    assert policy["charge_taper"]["balance_cap_a"] == 2.0
+    assert policy["effective_limits"]["ccl_a"] == 2.0
 
 
 def test_a_balanced_pack_keeps_the_bms_request():
@@ -482,9 +482,12 @@ def test_the_two_clamps_compose_as_a_minimum_everywhere():
             )
             expected = taper_charge_current(voltage, requested, config)
             if voltage >= config.balance_start_cell_v:
-                balance = 6.0 if spread >= 100 else None
-                if spread >= 150:
-                    balance = 3.0
+                # Read the table from the config: a hardcoded copy here drifts
+                # the moment the default is retuned.
+                balance = None
+                for threshold_mv, cap_a in config.balance_spread_steps:
+                    if spread >= threshold_mv:
+                        balance = cap_a
                 if balance is not None:
                     expected = min(expected, balance)
             published = policy["effective_limits"]["ccl_a"]

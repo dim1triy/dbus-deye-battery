@@ -290,14 +290,14 @@ window around the crossing ships as
 `tests/data/policy/deye-se-f5p2-crossing-window.log`, thinned to one frame
 per id every 2 s, and is replayed by
 `tests/test_charge_taper.py`: at 3.559 V the ladder allows 8 A but the
-126 mV slow top publishes 6 A, at 3.649 V it holds 0.7 A, at 3.651 V the
+126 mV slow top publishes 4 A, at 3.649 V it holds 0.7 A, at 3.651 V the
 existing stop and alarm win, and
 once the stop clears the guard re-engages at whatever cap the cells
 demand.
 
 A balance-aware slow top sits beside the ladder: above 3.45 V/cell a wide
-intra-pack spread clamps the published CCL further (default `100 mV -> 6 A`,
-`150 mV -> 3 A`, `BALANCE_SPREAD_STEPS`, per-pack and only for packs that
+intra-pack spread clamps the published CCL further (default `100 mV -> 4 A`,
+`150 mV -> 2 A`, `BALANCE_SPREAD_STEPS`, per-pack and only for packs that
 are accepting charge). It exists because the ladder alone cannot help an
 imbalanced bank: the preserved crossing window carries a 126 mV intra-pack
 spread, wide enough that the runner cell reaches the 3.65 V stop while the
