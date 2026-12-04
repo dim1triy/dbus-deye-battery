@@ -141,14 +141,16 @@ def test_a_commented_out_block_does_not_count(tmp_path):
     assert "no active driver block" in finished.stdout
 
 
-def test_a_block_after_exit_is_warned_about(tmp_path):
+def test_a_block_after_exit_fails_the_run(tmp_path):
     _device(
         tmp_path,
         rc_local="#!/bin/sh\nexit 0\nsvc -u /service/deye-virtual-battery # deye-virtual-battery\n",
     )
     finished = _run(tmp_path)
-    assert finished.returncode == 0, finished.stdout
+    assert finished.returncode == 1, finished.stdout
+    assert "[FAIL]" in finished.stdout
     assert "after an 'exit'" in finished.stdout
+    assert "SAFE STATE" not in finished.stdout
 
 
 def test_a_dangling_service_link_fails(tmp_path):
@@ -294,5 +296,49 @@ def test_a_renamed_service_from_the_config_is_followed(tmp_path):
 def test_an_unknown_argument_is_refused(tmp_path):
     _device(tmp_path)
     finished = _run(tmp_path, "--feild")
-    assert finished.returncode == 2
+    # 64, not 2: the exit code is "number of failed checks", so a usage
+    # error must not be mistakable for "two checks failed".
+    assert finished.returncode == 64
     assert "unknown argument" in finished.stderr
+
+
+def test_a_service_pending_stop_fails(tmp_path):
+    # "up (pid 99) 400 seconds, want down" is a pending 'svc -d', not health.
+    _device(tmp_path)
+    finished = _run(
+        tmp_path,
+        STUB_SVSTAT="link: up (pid 99) 400 seconds, want down",
+    )
+    assert finished.returncode == 1
+    assert "wants down" in finished.stdout
+    assert "SAFE STATE" not in finished.stdout
+
+
+def test_packs_online_outside_the_bank_fails(tmp_path):
+    values = VALUES.replace(
+        "/Diagnostics/Bank/PacksOnline=2", "/Diagnostics/Bank/PacksOnline=3"
+    )
+    _device(tmp_path, values=values)
+    finished = _run(tmp_path)
+    assert finished.returncode == 1
+    assert "outside 1..packsInBank" in finished.stdout
+
+
+def test_a_busybox_ip_without_details_still_verifies_the_interface(tmp_path):
+    # BusyBox ip rejects -details outright; the interface must not be
+    # reported missing because the richer listing is unavailable.
+    _device(tmp_path)
+    stub = tmp_path / "bin" / "ip"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-details" ]; then\n'
+        "    echo \"ip: unsupported option '-details'\" >&2\n"
+        "    exit 1\n"
+        "fi\n"
+        "echo '5: can0: <NOARP,UP,LOWER_UP> mtu 16 qdisc pfifo_fast state UNKNOWN'\n"
+    )
+    stub.chmod(0o755)
+    finished = _run(tmp_path)
+    assert finished.returncode == 0, finished.stdout
+    assert "exists and is up" in finished.stdout
+    assert "bitrate not reported" in finished.stdout
