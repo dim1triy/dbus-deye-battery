@@ -1,6 +1,7 @@
 import os
-from pathlib import Path
 import subprocess
+import time
+from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,11 +119,21 @@ def test_handoff_discovers_vebus_on_a_port_it_was_not_developed_against(
     assert "no VE.Bus service found" not in result.stderr
 
 
-def _stateful_gx(tmp_path: Path, *, driver_polls_marker: bool):
+def _stateful_gx(
+    tmp_path: Path,
+    *,
+    driver_polls_marker: bool,
+    vebus_after_calls: int = 1,
+    boot: bool = False,
+    environment_overrides: dict | None = None,
+):
     """A stub GX whose answers follow the files the handoff creates.
 
     The handoff's absolute /data and /run paths are redirected into tmp_path in
     a copy of the script, so the marker and arm file it writes can be observed.
+    ``vebus_after_calls`` makes the VE.Bus service register only after that many
+    bus listings, which is what /data/rc.local races against at boot; every
+    listing is counted in ``state/listings`` so a test can prove the retry ran.
     """
     root = tmp_path / "data"
     run = tmp_path / "run"
@@ -146,7 +157,10 @@ def _stateful_gx(tmp_path: Path, *, driver_polls_marker: bool):
     dbus.write_text(
         f"""#!/bin/sh
 if [ "$*" = "-y" ]; then
-  echo "com.victronenergy.vebus.ttyS3"
+  n=$(cat "{state}/listings" 2>/dev/null || echo 0)
+  n=$((n + 1))
+  echo "$n" > "{state}/listings"
+  [ "$n" -ge {vebus_after_calls} ] && echo "com.victronenergy.vebus.ttyS3"
   exit 0
 fi
 owner() {{ [ -f "{run}/tx-armed" ] && [ -f "{state}/stock-down" ]; }}
@@ -186,8 +200,9 @@ esac
     svc.chmod(0o755)
     environment = os.environ.copy()
     environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
+    environment.update(environment_overrides or {})
     result = subprocess.run(
-        ["/bin/sh", str(script)],
+        ["/bin/sh", str(script), *(["--boot"] if boot else [])],
         text=True,
         capture_output=True,
         timeout=15,
@@ -219,3 +234,52 @@ def test_handoff_keeps_the_stock_driver_when_the_driver_cannot_enable_tx(
     assert not (root / "can-tx-enabled").exists()
     assert not (run / "tx-armed").exists()
     assert not (state / "svc-calls").exists()
+
+
+def test_boot_handoff_waits_for_a_vebus_service_that_registers_late(tmp_path: Path):
+    """rc.local runs before vebus exists; exiting 4 there loses the handoff.
+
+    End to end on ``--boot``: discovery has to retry, and the run has to finish
+    with the driver armed, not merely get past the exit-4 branch.
+    """
+    result, root, run, state = _stateful_gx(
+        tmp_path,
+        driver_polls_marker=True,
+        vebus_after_calls=3,
+        boot=True,
+        environment_overrides={"HANDOFF_VEBUS_ATTEMPTS": "10"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "handoff complete" in result.stdout
+    assert (run / "tx-armed").is_file()
+    assert (root / "can-tx-enabled").is_file()
+    assert int((state / "listings").read_text()) == 3
+
+
+def test_boot_handoff_gives_up_when_vebus_never_appears(tmp_path: Path):
+    result, _root, _run, state = _stateful_gx(
+        tmp_path,
+        driver_polls_marker=True,
+        vebus_after_calls=999,
+        boot=True,
+        environment_overrides={"HANDOFF_VEBUS_ATTEMPTS": "2"},
+    )
+
+    assert result.returncode == 4
+    assert "no VE.Bus service found" in result.stderr
+    # One attempt plus exactly one retry: the loop ran, and it was bounded.
+    assert int((state / "listings").read_text()) == 2
+
+
+def test_an_interactive_run_still_fails_fast_without_vebus(tmp_path: Path):
+    """A hand run must not sit on the boot budget: that is operator error."""
+    started = time.monotonic()
+    result, _root, _run, state = _stateful_gx(
+        tmp_path, driver_polls_marker=True, vebus_after_calls=999
+    )
+    elapsed = time.monotonic() - started
+
+    assert result.returncode == 4
+    assert int((state / "listings").read_text()) == 1
+    assert elapsed < 5

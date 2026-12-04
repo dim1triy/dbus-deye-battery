@@ -41,7 +41,29 @@ discover_vebus() {
         | head -n 1
 }
 
+# At boot the VE.Bus service registers seconds AFTER /data/rc.local runs, so a
+# single lookup is a race the GX loses: the handoff exits 4, nothing arms CAN
+# TX, and the stock driver keeps the keepalive (Armed=0, Owner=0,
+# StockDriverRunning=1, two battery services on the bus).  In --boot mode wait
+# for it; an interactive run still fails fast, because a missing VE.Bus by hand
+# is an operator error, not a race.
+vebus_attempts=1
+if [ "$boot_mode" -eq 1 ]; then
+    # Counted in attempts, not seconds: each one costs a `dbus -y` call plus a
+    # second of sleep, so 60 attempts is ~2 minutes on a GX and covers the
+    # ~30 s the VE.Bus service needs after /data/rc.local starts us.
+    vebus_attempts=${HANDOFF_VEBUS_ATTEMPTS:-60}
+    case $vebus_attempts in
+        *[!0-9]*|'') echo "HANDOFF_VEBUS_ATTEMPTS must be a whole number, got '$vebus_attempts'" >&2
+                     exit 2 ;;
+    esac
+fi
 vebus_service=$(discover_vebus)
+while [ -z "$vebus_service" ] && [ "$vebus_attempts" -gt 1 ]; do
+    sleep 1
+    vebus_attempts=$((vebus_attempts - 1))
+    vebus_service=$(discover_vebus)
+done
 if [ -z "$vebus_service" ]; then
     echo "no VE.Bus service found on D-Bus; set VEBUS_SERVICE in $root/config" >&2
     exit 4
@@ -87,7 +109,14 @@ preconditions_ready() {
 attempt=0
 maximum_attempts=1
 if [ "$boot_mode" -eq 1 ]; then
-    maximum_attempts=60
+    # HANDOFF_BOOT_ATTEMPTS exists for the tests: the loop below sleeps a
+    # second per attempt, so a frozen publisher would hold the suite for a
+    # minute.  The default is the real boot budget.
+    maximum_attempts=${HANDOFF_BOOT_ATTEMPTS:-60}
+    case $maximum_attempts in
+        *[!0-9]*|'') echo "HANDOFF_BOOT_ATTEMPTS must be a whole number, got '$maximum_attempts'" >&2
+                     exit 2 ;;
+    esac
 fi
 while ! preconditions_ready || ! publisher_progressing; do
     attempt=$((attempt + 1))
