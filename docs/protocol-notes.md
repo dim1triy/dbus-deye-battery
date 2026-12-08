@@ -295,15 +295,33 @@ existing stop and alarm win, and
 once the stop clears the guard re-engages at whatever cap the cells
 demand.
 
-A balance-aware slow top sits beside the ladder: above 3.45 V/cell a wide
-intra-pack spread clamps the published CCL further (default `100 mV -> 4 A`,
-`150 mV -> 2 A`, `BALANCE_SPREAD_STEPS`, per-pack and only for packs that
-are accepting charge). It exists because the ladder alone cannot help an
-imbalanced bank: the preserved crossing window carries a 126 mV intra-pack
-spread, wide enough that the runner cell reaches the 3.65 V stop while the
-bank is still well below its ceiling - no non-zero cap can hold it there.
-Slowing the top does not move the peak much; it buys the passive balancer
-time, which is the only thing that shrinks the spread.
+A balance-aware slow top sits beside the ladder: above a configurable
+`balance_start_cell_v` gate (default 3.45 V/cell) a wide intra-pack spread
+clamps the published CCL further (default `100 mV -> 4 A`, `150 mV -> 2 A`,
+`BALANCE_SPREAD_STEPS`, per-pack and only for packs that are accepting
+charge). It exists because the ladder alone cannot help an imbalanced bank:
+the preserved crossing window carries a 126 mV intra-pack spread, wide
+enough that the runner cell reaches the 3.65 V stop while the bank is still
+well below its ceiling - no non-zero cap can hold it there. Slowing the top
+does not move the peak much; it buys the passive balancer time, which is the
+only thing that shrinks the spread.
+
+**The gate is a fork-side heuristic, not a BMS-reported threshold.** The PCS
+CAN frames carry the balance MASK (which cells shunt, `cells.balance_mask`
+from `0x400`), never the voltage at which balancing starts; 3.45 V/cell is a
+conservative commissioning value inherited from the 55.2 V blocked-charge
+CVL. Confidence: the mask is *confirmed*; the start voltage for a given pack
+is *unknown* on the PCS bus. The vendor's `InterCAN parameters address table`
+documents `0xD5` "Balance start voltage" (example 3400 mV) and `0xD6`
+"balance start difference" (25 mV) on a separate 250 kbit/s 29-bit internal
+bus this driver does not read; the shipped
+`tests/data/deye-se-f5p2-perpack-pairs.log` excerpt contains balancing masks
+with cell maxima of 3.310-3.311 V, well below the gate. The default stays at
+3.45 deliberately - lowering it engages the slow top earlier and can strand
+a short charge window at 85-90 % SOC - and is overridable with
+`BALANCE_START_CELL_V` so a site can calibrate it against
+`/Diagnostics/Deye/CellSpread`. A gate at or above the 3.65 V stop is
+refused at startup.
 
 The ladder is stateless - recomputed from the current cell maximum every
 frame - so a charge window truncated by a blackout simply resumes at the

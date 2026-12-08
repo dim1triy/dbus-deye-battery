@@ -208,14 +208,23 @@ throttles, it never weakens protection. The state is published as
 `/Diagnostics/Deye/ChargeTaperCap` and `/Diagnostics/Deye/CellSpread` beside
 it.
 
-Beside the ladder there is a balance-aware slow top: above 3.45 V/cell a wide
-intra-pack spread clamps the published CCL further (default
-`100 mV -> 4 A`, `150 mV -> 2 A`, `BALANCE_SPREAD_STEPS`). It is not a safety
-limit - the 3.65 V stop is - but an imbalanced pack defeats the ladder: a
-runner 150 mV above its siblings reaches 3.65 V while the bank is still far
-below CVL, and the passive balancer only works while the pack is charging
-above its threshold. Slowing the top turns the minutes a 15 A charge gives it
-into hours.
+Beside the ladder there is a balance-aware slow top: above the configurable
+`BALANCE_START_CELL_V` gate (default 3.45 V/cell) a wide intra-pack spread
+clamps the published CCL further (default `100 mV -> 4 A`, `150 mV -> 2 A`,
+`BALANCE_SPREAD_STEPS`). It is not a safety limit - the 3.65 V stop is - but
+an imbalanced pack defeats the ladder: a runner 150 mV above its siblings
+reaches 3.65 V while the bank is still far below CVL, and the passive balancer
+only works while the pack is charging. Slowing the top turns the minutes a
+15 A charge gives it into hours.
+
+The gate is a fork-side heuristic, not a value the BMS reports: the CAN frames
+carry the balance mask (which cells shunt), never the start voltage. 3.45 V is
+a conservative commissioning default; the vendor's separate InterCAN
+parameter plane documents "Balance start voltage" (0xD5, example 3400 mV) and
+"balance start difference" (0xD6, 25 mV), which this driver does not read, and
+the shipped capture excerpt shows balancing masks at cell maxima around
+3.31 V. Sites can set `BALANCE_START_CELL_V` and calibrate it against
+`/Diagnostics/Deye/CellSpread`; see `docs/protocol-notes.md`.
 
 ---
 

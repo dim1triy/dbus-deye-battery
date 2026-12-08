@@ -15,6 +15,7 @@ MODEL=
 CELL_COUNT=
 TAPER_STEPS=
 BALANCE_SPREAD_STEPS=
+BALANCE_START_CELL_V=
 VEBUS_SERVICE=
 QUALIFICATION_SECONDS=10
 LOG_LEVEL=INFO
@@ -36,6 +37,7 @@ set -- \
 [ -n "$CELL_COUNT" ] && set -- "$@" --cell-count "$CELL_COUNT"
 [ -n "$TAPER_STEPS" ] && set -- "$@" --taper-steps "$TAPER_STEPS"
 [ -n "$BALANCE_SPREAD_STEPS" ] && set -- "$@" --balance-spread-steps "$BALANCE_SPREAD_STEPS"
+[ -n "$BALANCE_START_CELL_V" ] && set -- "$@" --balance-start-cell-v "$BALANCE_START_CELL_V"
 
 # The keepalive transmitter stays inert unless the operator has explicitly
 # handed CAN ownership over with install/service/handoff-can-owner, which
