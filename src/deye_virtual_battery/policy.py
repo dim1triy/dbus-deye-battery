@@ -331,11 +331,25 @@ class PolicyConfig:
     # Balance-aware slow top.  An imbalanced bank defeats the knee ladder: a
     # runner 150 mV above its siblings reaches 3.65 V while the bank is still
     # far below CVL, so no non-zero rung can hold it.  Above
-    # ``balance_start_cell_v`` (the cells' own balance threshold) a wide
-    # intra-pack spread clamps the published CCL further, which buys the
-    # passive balancer the hours it needs instead of the minutes a 15 A
-    # charge gives it.  Sorted ascending, caps never increase; unlike the
-    # knee ladder it is not a safety limit, so it never blocks charge.
+    # ``balance_start_cell_v`` a wide intra-pack spread clamps the published
+    # CCL further, which buys the passive balancer the hours it needs instead
+    # of the minutes a 15 A charge gives it.  Sorted ascending, caps never
+    # increase; unlike the knee ladder it is not a safety limit, so it never
+    # blocks charge.
+    #
+    # ``balance_start_cell_v`` is a FORK-SIDE GATE, not a value the battery
+    # reports: the PCS CAN frames carry the balance MASK (which cells shunt),
+    # never the voltage at which balancing starts.  3.45 V/cell is a
+    # conservative commissioning value inherited from the 55.2 V
+    # blocked-charge CVL, not a measured threshold.  The vendor's InterCAN
+    # parameter table documents "Balance start voltage" (0xD5, example
+    # 3400 mV) and "balance start difference" (0xD6, 25 mV) on a separate
+    # 250 kbit/s internal bus this driver does not read; the shipped capture
+    # excerpt shows balancing masks at cell maxima of 3.310-3.311 V.  The
+    # default stays conservative on purpose - lowering it engages the slow
+    # top earlier and can strand a short charge window - and is overridable
+    # with BALANCE_START_CELL_V so a site can calibrate it against its own
+    # CellSpread log.  See docs/protocol-notes.md.
     balance_start_cell_v: float = 3.45
     balance_spread_steps: tuple[tuple[float, float], ...] = (
         (100.0, 4.0),
@@ -457,10 +471,17 @@ class PolicyConfig:
         object.__setattr__(self, "balance_spread_steps", tuple(spread_steps))
         if (
             isinstance(self.balance_start_cell_v, bool)
+            or not isinstance(self.balance_start_cell_v, (int, float))
             or not math.isfinite(self.balance_start_cell_v)
             or self.balance_start_cell_v <= 0
+            or self.balance_start_cell_v >= self.high_cell_protection_v
         ):
-            raise ValueError("balance_start_cell_v must be a positive voltage")
+            # A gate at or above the 3.65 V stop can never engage, so a typo
+            # there would silently disable the slow top.  Refuse it at startup.
+            raise ValueError(
+                "balance_start_cell_v must be a finite voltage above 0 and "
+                "below high_cell_protection_v"
+            )
 
     def with_cell_count(self, count: int) -> "PolicyConfig":
         """Pin the series count; the live voltages no longer move it."""
@@ -558,6 +579,23 @@ def parse_balance_steps(text: str) -> tuple[tuple[float, float], ...]:
     if text.strip().lower() in DISABLE_TOKENS:
         return ()
     return parse_step_table(text)
+
+
+def parse_cell_voltage(text: str) -> float:
+    """Parse a per-cell voltage gate such as ``"3.40"`` from the config.
+
+    Syntax only: ``PolicyConfig.__post_init__`` still bounds the value against
+    the 3.65 V stop.  A typo must fail the service, not silently move the gate
+    (which would disable the slow top or engage it on the flat part of the
+    LFP curve).
+    """
+    try:
+        value = float(text.strip())
+    except (ValueError, AttributeError):
+        raise ValueError(f"cell voltage {text!r} is not a number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"cell voltage {text!r} must be a positive finite number")
+    return value
 
 
 def _guard_max_cell_voltage(fields: dict[str, Any]) -> float | None:

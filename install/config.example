@@ -66,15 +66,30 @@ CELL_COUNT=
 # malformed value stops the service instead of silently disabling the clamp.
 TAPER_STEPS=
 
-# Balance-aware slow top, as mV:A pairs.  Above 3.45 V/cell, a wide spread
-# inside one pack clamps the published CCL further: a pack whose cells sit
-# 100 mV apart charges at 4 A, 150 mV apart at 2 A.  The point is not the
-# peak cell - the knee guard handles that - but time: the passive balancer
-# only works while the pack is charging above its balance threshold, and a
-# 15 A charge gives it minutes.  Defaults to 100:4,150:2; set it to "off" to
-# disable the slow top (the knee ladder still applies).  Empty means "use the
-# default", which is also what an upgrade from a config without this key gets.
+# Balance-aware slow top, as mV:A pairs.  Above the configurable
+# BALANCE_START_CELL_V gate (default 3.45 V/cell), a wide spread inside one
+# pack clamps the published CCL further: a pack whose cells sit 100 mV apart
+# charges at 4 A, 150 mV apart at 2 A.  The point is not the peak cell - the
+# knee guard handles that - but time: the passive balancer only works while
+# the pack is charging, and a 15 A charge gives it minutes.  Defaults to
+# 100:4,150:2; set it to "off" to disable the slow top (the knee ladder still
+# applies).  Empty means "use the default", which is also what an upgrade from
+# a config without this key gets.
 BALANCE_SPREAD_STEPS=
+
+# Per-cell voltage above which the balance slow top may engage.  This is a
+# FORK-SIDE GATE, not a value the battery reports: the PCS CAN frames carry
+# the balance MASK (which cells shunt) but never the start voltage.  3.45 V
+# is a conservative commissioning default carried over from the 55.2 V
+# blocked-charge CVL, not a measured threshold.  The vendor's separate
+# InterCAN parameter table documents 0xD5 "Balance start voltage" (example
+# 3400 mV) and 0xD6 "balance start difference" (25 mV) on an internal bus
+# this driver does not read; the shipped capture excerpt shows balancing
+# masks at cell maxima of 3.310-3.311 V.  Leave empty for the default, or set
+# e.g. 3.40 to let the slow top engage earlier and watch
+# /Diagnostics/Deye/CellSpread over several charges.  A value at or above the
+# 3.65 V stop is refused at startup.
+BALANCE_START_CELL_V=
 
 # VE.Bus service used for the DC voltage cross-check.  Leave empty to discover
 # it automatically, which is correct for almost every installation.

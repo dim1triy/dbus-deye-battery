@@ -13,10 +13,12 @@ import pytest
 from deye_virtual_battery.cache import VirtualBatteryCache
 from deye_virtual_battery.candump import parse_candump_line
 from deye_virtual_battery.dbus_model import build_mock_dbus_model
+from deye_virtual_battery.decoder import DeyeDecoder
 from deye_virtual_battery.policy import (
     PolicyConfig,
     evaluate_policy,
     parse_balance_steps,
+    parse_cell_voltage,
     parse_step_table,
     taper_charge_current,
 )
@@ -494,3 +496,85 @@ def test_the_two_clamps_compose_as_a_minimum_everywhere():
             assert published == expected, (voltage, spread, published, expected)
             assert published <= requested
         voltage = round(voltage + 0.005, 3)
+
+
+def test_the_balance_gate_can_be_installed_from_config():
+    assert parse_cell_voltage("3.40") == 3.40
+    assert parse_cell_voltage(" 3.4 ") == 3.4
+    config = PolicyConfig(balance_start_cell_v=parse_cell_voltage("3.40"))
+    assert config.balance_start_cell_v == 3.40
+
+
+def test_a_nonsense_balance_gate_refuses_to_start():
+    # Syntax errors (typo, NaN, inf, zero) must stop the service, not move
+    # the gate to a value that silently disables the slow top.
+    for text in ("", "eight", "nan", "inf", "-1", "0"):
+        with pytest.raises(ValueError):
+            parse_cell_voltage(text)
+    # Syntactically valid, but at or above the 3.65 V stop it can never engage.
+    for value in (3.65, 3.70):
+        with pytest.raises(ValueError, match="below high_cell_protection_v"):
+            PolicyConfig(balance_start_cell_v=value)
+    # A direct API call with a non-number must be refused too.
+    with pytest.raises(ValueError, match="below high_cell_protection_v"):
+        PolicyConfig(balance_start_cell_v="3.40")  # type: ignore[arg-type]
+
+
+def test_the_installer_passes_the_balance_gate_through():
+    run = (ROOT / "install" / "service" / "run").read_text()
+    assert "BALANCE_START_CELL_V=" in run
+    assert '--balance-start-cell-v "$BALANCE_START_CELL_V"' in run
+    assert "BALANCE_START_CELL_V=" in (ROOT / "install" / "config.example").read_text()
+
+
+def test_a_configured_gate_moves_the_slow_top():
+    # 3.42 V top cell, 120 mV spread, BMS asking 211.6 A: the knee ladder is
+    # silent (below 3.55) and the default 3.45 V gate keeps the slow top off,
+    # while a site-calibrated 3.40 V gate engages the 4 A cap.  The knob must
+    # actually move behaviour, not just parse.
+    snapshot = charging_cache(max_cell_mv=3420, spread_mv=120).snapshot(at=1000.2)
+    default = evaluate_policy(snapshot)
+    assert default["charge_taper"]["balance_active"] is False
+    assert default["effective_limits"]["ccl_a"] == 211.6
+    calibrated = evaluate_policy(
+        snapshot, config=PolicyConfig(balance_start_cell_v=3.40)
+    )
+    assert calibrated["charge_taper"]["balance_active"] is True
+    assert calibrated["charge_taper"]["balance_cap_a"] == 4.0
+    assert calibrated["effective_limits"]["ccl_a"] == 4.0
+
+
+def test_the_bms_reports_the_balance_mask_not_the_start_threshold():
+    """Pin the provenance of the gate against a shipped capture.
+
+    The curated per-pack excerpt is one live capture with real balancing
+    masks and cell extrema of 3.310-3.311 V - far below the fork's 3.45 V
+    default.  The decoder exposes WHICH cells shunt, never a start voltage,
+    so the gate is a policy choice and must stay configurable and honestly
+    documented.  A future retune cannot claim vendor backing from this data.
+    """
+    path = ROOT / "tests" / "data" / "deye-se-f5p2-perpack-pairs.log"
+    frames = [
+        parse_candump_line(line)
+        for line in path.read_text().splitlines()
+        if line.startswith("(")
+    ]
+    decoder = DeyeDecoder()
+    names: set[str] = set()
+    masks = []
+    maxima = []
+    for frame in frames:
+        for field in decoder.decode(frame):
+            names.add(field.name)
+            if "balance_mask" in field.name and field.valid and field.value:
+                masks.append(field.value)
+            if (
+                field.name.endswith("cells.max_voltage_200")
+                and field.valid
+                and field.value is not None
+            ):
+                maxima.append(field.value)
+    assert masks, "the excerpt must contain a real balancing episode"
+    assert maxima
+    assert max(maxima) < PolicyConfig().balance_start_cell_v
+    assert not any("start" in name and "balance" in name for name in names)

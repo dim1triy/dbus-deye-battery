@@ -36,7 +36,12 @@ from .can_keepalive import (
     KeepaliveTransmitter,
 )
 from .decoder import MAX_PACKS
-from .policy import PolicyConfig, parse_balance_steps, parse_step_table
+from .policy import (
+    PolicyConfig,
+    parse_balance_steps,
+    parse_cell_voltage,
+    parse_step_table,
+)
 from .venus_discovery import VebusLocator, read_vebus_voltage
 from .venus_instance import (
     BATTERY_SERVICE_SETTING,
@@ -555,6 +560,13 @@ def _policy_config(arguments: argparse.Namespace) -> PolicyConfig:
             config,
             balance_spread_steps=parse_balance_steps(arguments.balance_spread_steps),
         )
+    if arguments.balance_start_cell_v:
+        # Fail fast on a typo: a gate at or above the stop would silently
+        # disable the slow top.  replace() re-runs __post_init__.
+        config = replace(
+            config,
+            balance_start_cell_v=parse_cell_voltage(arguments.balance_start_cell_v),
+        )
     if arguments.cell_count:
         # A configured count is authoritative.  It used to be only a fallback,
         # so a wide cell spread could still override it (issue #15).
@@ -563,12 +575,13 @@ def _policy_config(arguments: argparse.Namespace) -> PolicyConfig:
     # once at startup: the operator needs to see that a config edit took
     # effect, and the default table without one.
     logging.info(
-        "charge taper ladder: %s; balance slow top: %s",
+        "charge taper ladder: %s; balance slow top: %s; balance start: %g V/cell",
         ", ".join(f"{voltage:g}V->{cap:g}A" for voltage, cap in config.taper_steps),
         ", ".join(
             f"{spread:g}mV->{cap:g}A" for spread, cap in config.balance_spread_steps
         )
         or "off",
+        config.balance_start_cell_v,
     )
     return config
 
@@ -807,10 +820,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--balance-spread-steps",
         default=None,
-        help="balance slow top as mV:A pairs, e.g. 100:4,150:2. Above 3.45 V/cell "
-        "a wider intra-pack spread clamps the published CCL further, to give the "
-        "passive balancer time. 'off' or 'none' disables it; an empty value "
-        "keeps the built-in default.",
+        help="balance slow top as mV:A pairs, e.g. 100:4,150:2. Above the "
+        "balance-start gate a wider intra-pack spread clamps the published "
+        "CCL further, to give the passive balancer time. 'off' or 'none' "
+        "disables it; an empty value keeps the built-in default.",
+    )
+    parser.add_argument(
+        "--balance-start-cell-v",
+        default=None,
+        help="per-cell voltage above which the balance slow top may clamp the "
+        "CCL. This is a fork-side gate, NOT a threshold the BMS reports: CAN "
+        "carries the balance mask, never the start voltage. Default 3.45 V. "
+        "Install it through BALANCE_START_CELL_V in the service config.",
     )
     parser.add_argument("--log-level", default="INFO")
     return parser
