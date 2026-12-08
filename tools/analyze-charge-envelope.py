@@ -6,7 +6,7 @@ voltage target keeps the highest cell below a given value?  A pack limit is a
 *sum*, so with an imbalanced pack the runner sits far above U/cells — the point
 of this tool is to quantify that gap from real samples instead of dividing.
 
-Input is the CSV written by DeyePackInfo/watch.sh or DeyePackInfo/snapshot.py
+Input is the CSV written by DeyePackInfo/snapshot.py
 (both share the column order; a header line is used when present):
 
     python3 tools/analyze-charge-envelope.py charge-20261204.log
@@ -294,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Bank voltage vs. top-cell envelope from a charge-window CSV.",
     )
-    parser.add_argument("csv", nargs="+", help="CSV from watch.sh or snapshot.py")
+    parser.add_argument("csv", nargs="+", help="CSV from snapshot.py")
     parser.add_argument("--cells", type=int, default=16, help="series cells in the pack (default 16)")
     parser.add_argument("--threshold", type=float, action="append", default=None,
                         help="top-cell threshold to solve for (default 3.55 and 3.60)")

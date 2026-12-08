@@ -408,7 +408,7 @@ capture through `tools/validate_real_captures.py` to read yours.
 `tools/analyze-0x400.py` and `tools/analyze-perpack.py` summarise the
 0x400-family and per-pack traffic of the same captures,
 `tools/analyze-charge-envelope.py` turns a charge-window CSV from
-`DeyePackInfo/watch.sh` or `DeyePackInfo/snapshot.py` into the bank-voltage to
+`DeyePackInfo/snapshot.py` into the bank-voltage to
 top-cell relation (what charge voltage keeps the runner below 3.55 / 3.60 V),
 and `DeyePackInfo/` holds the dbus-only console tools (`pack-info.sh`,
 `verify.sh`, `gx-info.sh`, `snapshot.py`) for a live GX — no GUI engine
