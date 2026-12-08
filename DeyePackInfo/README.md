@@ -5,7 +5,7 @@ They talk straight to the driver's dbus service, so they work on ANY Venus
 firmware and any GUI engine (or none) — no gui-v2 dependency. Run them on
 the GX; no root needed for most parts (D-Bus is world-readable).
 
-All four are POSIX sh / busybox-safe: no GNU-only flags, no bashisms.
+The shell tools are POSIX sh / busybox-safe: no GNU-only flags, no bashisms.
 
 ## `pack-info.sh` — full per-pack snapshot
 
@@ -30,63 +30,72 @@ Notes on the data itself:
   Cell ID paths do not exist: the Deye extrema frames carry voltages but
   no cell identifiers.
 
-## `watch.sh` — live battery and charge-current monitor
+## `snapshot.py` — the console monitor and full logger
 
-One line per sample: bank voltage and current, SOC, cell extremes and their
-spread in mV, the CVL the driver publishes, the BMS request beside the
-published CCL, the knee-guard state and its cap, the high-cell alarm — and
-with `--ac` the input state, voltage, frequency and current (that is what
-explains a grid dropout). The `spread` column is the bank aggregate
-(max cell minus min cell); the per-pack figure the slow top reacts to is
-`/Diagnostics/Deye/CellSpread`. The `bal1`/`bal2` columns carry the packs'
-balance masks — a non-zero mask at standstill is the observable answer to
-"does the balancer work without charge current".
-
-A red `HighCellVoltage` has two possible sources that share one D-Bus path:
-this driver's own measured threshold and the Deye condition tables. While the
-alarm is up, `watch.sh` prints a second line naming the source
-(`alarm source: deye:cell_over_voltage | policy_threshold`) together with the
-pack's active conditions, and the CSV carries them as the `hcv_src` and `cond`
-columns — that is the difference between "balance the pack" and "the BMS
-raised its own protection".
+One process, one D-Bus connection, one sample per interval. The printed table
+is compact (bank V/A, SOC, cell extremes and spread, CVL, the BMS request
+beside the published CCL, the knee-guard state and the high-cell alarm). The
+CSV is FULL: every path in `build_mock_dbus_model()`, including per-pack
+paths for the packs actually present, plus AC input columns with `--ac`. The
+path list is pinned by `tests/test_snapshot_full.py`, so a newly published
+model path cannot silently go unlogged. The publisher also registers ~29
+fixed/dynamic paths of its own (CanTx, Safety, Instance, ...) that are NOT in
+the model and therefore not logged; say so rather than claiming "every path
+the driver publishes".
 
 ```sh
-sh DeyePackInfo/watch.sh                      # every 5 s
-sh DeyePackInfo/watch.sh -n 2 --ac            # faster, with the AC input columns
-sh DeyePackInfo/watch.sh -o /data/tmp/run.log # also append CSV rows
-sh DeyePackInfo/watch.sh -c 30                # stop after 30 samples
+python3 DeyePackInfo/snapshot.py                      # compact table row
+python3 DeyePackInfo/snapshot.py --csv                # one full CSV row
+python3 DeyePackInfo/snapshot.py --header            # the full CSV header
+python3 DeyePackInfo/snapshot.py --ac                # + AC input columns
+python3 DeyePackInfo/snapshot.py -o /data/tmp/run.csv # full CSV + run.csv.meta
+python3 DeyePackInfo/snapshot.py --compact -o old.csv # legacy 18 columns (22 with --ac)
+python3 DeyePackInfo/snapshot.py --loop 1 --ac -o /run/media/sda/deye/run.csv
 ```
 
-Every sample costs 14 `dbus -y` calls (18 with `--ac`), and each call spawns a
-Python process on the GX, so 5 s is the comfortable default; below ~2 s the
-columns are older than the interval. The CSV keeps the raw values
-(`epoch,time,batt_v,batt_a,...`) for later analysis; the table only rounds
-them for reading. Read-only.
+The `spread` column is the BANK aggregate (max minus min cell); the per-pack
+figure the slow top actually reacts to is `Diagnostics_Deye_CellSpread` in the
+full CSV. `bal1`/`bal2` carry the first two packs' balance masks; the full CSV
+also has `Diagnostics_Pack_<n>_BalanceMask` for every detected pack.
 
-## `snapshot.py` — the same row, read in one process
+A red `HighCellVoltage` has two sources sharing one D-Bus path: this driver's
+own measured threshold and the Deye condition tables. The `hcv_src` and `cond`
+columns name which fired — the difference between "balance the pack" and "the
+BMS raised its own protection".
 
-`watch.sh` spawns a fresh Python interpreter for every `dbus -y` call, which is
-why one sample spans ~16 s and its columns can belong to different frames.
-`snapshot.py` opens the bus once and reads every path in that single process:
-one sample costs an interpreter start plus a dozen millisecond round-trips,
-i.e. roughly a second instead of sixteen, and the columns describe one moment.
+`-o PATH` writes a `<PATH>.meta` sidecar once: service, start time, detected
+packs, active `TAPER_STEPS` / `BALANCE_SPREAD_STEPS` / `BALANCE_START_CELL_V`,
+`/Mgmt/ProcessVersion`, the exact column list and the excluded paths. Read it
+before interpreting a log written by a different build. Local-only identifiers
+(`/Serial`, `/Battery/<n>/Serial`, `/CustomName`) are deliberately excluded.
+
+An invalid D-Bus slot prints `-`: Venus exports "no value" as an empty
+`dbus.Array`, which must never be stringified into a column. `--loop N` is the
+gap between samples; `--count 0` (default) means "until stopped". Exit 2 with a
+message when `-o` is not writable (an unplugged USB stick). Read-only.
+
+There is no shell twin. The old `watch.sh` needed a fresh `dbus -y` Python
+interpreter per path (~1.3 s each, ~16 s per sample) and could not keep up with
+a 1 Hz log. `pack-info.sh`, `verify.sh` and `gx-info.sh` remain the
+zero-dependency POSIX-sh tools for a broken Python environment.
+
+### Parallel raw CAN capture (the real "never re-collect" insurance)
+
+The full CSV is still only a projection of what the driver publishes. Undecoded
+frames (`0x110` bytes 0-6, `0x35C`, `0x400` substates, `0x700/0x750` counters)
+never reach D-Bus, and the balance-start register `0xD5` lives on the separate
+InterCAN plane. Run a passive capture alongside a calibration week:
 
 ```sh
-python3 DeyePackInfo/snapshot.py            # one table row (same columns as watch.sh)
-python3 DeyePackInfo/snapshot.py --csv      # one CSV row
-python3 DeyePackInfo/snapshot.py --header   # the CSV header
-python3 DeyePackInfo/snapshot.py --ac       # + the AC input columns
-python3 DeyePackInfo/snapshot.py --loop 1 --count 10   # steady 1 Hz, ten samples
+candump -tz can0 > "/run/media/sda/deye/can-$(date +%Y%m%d).log" &
+echo $! > /run/media/sda/deye/can.pid
 ```
 
-`--loop N` is the gap between samples, so the columns of a row always belong to
-one moment; `--count 0` (the default) means "until stopped". The CSV header and
-order match `watch.sh`, so one file can mix both writers. `-o PATH` appends to a
-file and exits 2 with a message when the path is not writable (an unplugged USB
-stick), instead of the traceback loop a shell wrapper would produce. An invalid
-D-Bus slot prints `-`: Venus exports "no value" as an empty `dbus.Array`, which
-must never be stringified into a column. Keep `watch.sh` for the
-zero-dependency view when Python on the GX is what broke.
+Stop it with `kill $(cat /run/media/sda/deye/can.pid)` and run `sync` before
+pulling the stick; ~12 MB/day, FAT32. CAN taps are passive reads only — two
+pins, never a straight-through cable (README DANGER section). A captured window
+can be replayed later through `DeyeDecoder` + `evaluate_policy` to reconstruct
+what the driver would have published at any past moment.
 
 ## `verify.sh` — acceptance check of a live install
 

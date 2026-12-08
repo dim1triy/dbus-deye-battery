@@ -55,6 +55,14 @@ class _Bus:
             return _Item(90.0)
         if path == "/Diagnostics/Deye/ActiveConditions":
             return _Item("cell_over_voltage, cell_high_voltage_warning")
+        if path in ("/Diagnostics/Pack/1/Online", "/Diagnostics/Pack/2/Online"):
+            return _Item(1)
+        if path == "/Connected":
+            return _Item(1)
+        if path == "/Diagnostics/VoltageDelta":
+            return _Item(8e-7)
+        if path == "/Diagnostics/Deye/RejectedLimitFrames":
+            return _Item(Array([]))
         raise KeyError(path)
 
     def list_names(self):
@@ -121,6 +129,22 @@ def test_ac_columns_are_empty_without_a_vebus_service(tmp_path):
     assert len(cells) == len(header)
     for name in ("ain", "vac", "fac", "iac"):
         assert cells[header.index(name)] == "-"
+
+
+def test_full_csv_detects_packs_and_keeps_raw_values(tmp_path):
+    finished = _run(tmp_path, "--csv")
+    assert finished.returncode == 0, finished.stderr
+    header = _run(tmp_path, "--header").stdout.strip().split(",")
+    cells = finished.stdout.strip().split(",")
+    assert len(cells) == len(header)
+    fields = dict(zip(header, cells))
+    assert "Diagnostics_Pack_1_MaxCellVoltage" in fields
+    assert "Diagnostics_Pack_2_MaxCellVoltage" in fields
+    assert "Diagnostics_Pack_3_MaxCellVoltage" not in fields
+    assert fields["Connected"] == "1"
+    assert fields["Diagnostics_VoltageDelta"] == "8e-07"
+    assert fields["Diagnostics_Deye_RejectedLimitFrames"] == "-"
+    assert "dbus.Array" not in finished.stdout
 
 
 def test_nonsense_intervals_are_refused(tmp_path):

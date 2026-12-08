@@ -1,8 +1,8 @@
 """snapshot.py: one fast D-Bus read of the battery service, off-device.
 
-The point of this tool is that a sample costs one interpreter start instead of
-one per path, so its CSV must stay byte-compatible with watch.sh's: the same
-night's log may be written by either tool.
+The compact CSV stays byte-compatible with the legacy 18-column format (22
+with --ac) so old logs and analyzers keep working; the full log is tested in
+tests/test_snapshot_full.py.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "DeyePackInfo" / "snapshot.py"
-WATCH = ROOT / "DeyePackInfo" / "watch.sh"
 
 _SPEC = importlib.util.spec_from_file_location("snapshot", TOOL)
 snapshot = importlib.util.module_from_spec(_SPEC)
@@ -56,14 +55,12 @@ GOOD_VALUES = {
 }
 
 
-def test_header_matches_watch_sh_column_order():
+def test_compact_header_keeps_the_legacy_column_order():
     header = snapshot.format_header()
     assert header == (
         "epoch,time,batt_v,batt_a,soc,cell_min,cell_max,spread,cvl,ccl_raw,"
         "ccl_pub,taper,cap,alarm,bal1,bal2,hcv_src,cond"
     )
-    # Both tools write the same file, so watch.sh must carry the same base row.
-    assert snapshot.BASE_HEADER in WATCH.read_text()
 
 
 def test_csv_row_carries_the_values_in_the_header_order():
