@@ -19,9 +19,12 @@ from deye_virtual_battery.policy import (
     evaluate_policy,
     parse_balance_steps,
     parse_cell_voltage,
+    parse_scaled_balance_steps,
+    parse_scaled_step_table,
     parse_step_table,
     taper_charge_current,
 )
+from deye_virtual_battery.venus_bms_publisher import _policy_config, build_parser
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -62,17 +65,21 @@ def test_ladder_boundaries():
     config = PolicyConfig()
     # Below the first rung: the request passes untouched.
     assert taper_charge_current(3.549, 100.0, config) == 100.0
-    assert taper_charge_current(3.550, 100.0, config) == 8.0
-    assert taper_charge_current(3.599, 100.0, config) == 8.0
-    assert taper_charge_current(3.600, 100.0, config) == 1.5
-    assert taper_charge_current(3.629, 100.0, config) == 1.5
-    assert taper_charge_current(3.630, 100.0, config) == 0.7
-    assert taper_charge_current(3.649, 100.0, config) == 0.7
+    assert taper_charge_current(3.550, 100.0, config) == 2.0
+    assert taper_charge_current(3.599, 100.0, config) == 2.0
+    assert taper_charge_current(3.600, 100.0, config) == 0.75
+    assert taper_charge_current(3.629, 100.0, config) == 0.75
+    assert taper_charge_current(3.630, 100.0, config) == 0.35
+    assert taper_charge_current(3.649, 100.0, config) == 0.35
     # No 0 A rung: zeroing charge belongs to the 3.65 V stop, which also
     # raises the alarm and blocks the CVL.  The ladder may only throttle.
-    assert taper_charge_current(3.650, 100.0, config) == 0.7
-    assert taper_charge_current(3.700, 100.0, config) == 0.7
+    assert taper_charge_current(3.650, 100.0, config) == 0.35
+    assert taper_charge_current(3.700, 100.0, config) == 0.35
     assert all(cap > 0 for _, cap in config.taper_steps)
+    # Two charging packs double the per-pack caps (4 / 1.5 / 0.7 A).
+    assert taper_charge_current(3.550, 100.0, config, charging_packs=2) == 4.0
+    assert taper_charge_current(3.600, 100.0, config, charging_packs=2) == 1.5
+    assert taper_charge_current(3.630, 100.0, config, charging_packs=2) == 0.7
 
 
 def test_guard_only_ever_lowers_the_bms_request():
@@ -110,12 +117,12 @@ def test_policy_clamps_the_ccl_and_reports_the_taper():
     policy = evaluate_policy(charging_cache(max_cell_mv=3571).snapshot(at=1000.2))
 
     assert policy["critical_data_ready"] is True
-    # The BMS requested 211.6 A; the top cell at 3.571 V puts it on the
-    # first rung, so the published CCL becomes 8 A - never more.
+    # The BMS requested 211.6 A; on a single charging pack the top cell at
+    # 3.571 V puts it on the first rung (2 A/pack -> 2 A) - never more.
     assert policy["raw_limits"]["ccl_a"] == 211.6
-    assert policy["effective_limits"]["ccl_a"] == 8.0
+    assert policy["effective_limits"]["ccl_a"] == 2.0
     assert policy["charge_taper"]["active"] is True
-    assert policy["charge_taper"]["cap_a"] == 8.0
+    assert policy["charge_taper"]["cap_a"] == 2.0
     assert policy["charge_taper"]["max_cell_v"] == 3.571
 
 
@@ -131,9 +138,9 @@ def test_dbus_model_publishes_the_taper_state():
     model = build_mock_dbus_model(charging_cache(max_cell_mv=3632).snapshot(at=1000.2))
     paths = model["paths"]
 
-    assert paths["/Info/MaxChargeCurrent"] == 0.7
+    assert paths["/Info/MaxChargeCurrent"] == 0.35
     assert paths["/Diagnostics/ChargeTaper"] == 1
-    assert paths["/Diagnostics/Deye/ChargeTaperCap"] == 0.7
+    assert paths["/Diagnostics/Deye/ChargeTaperCap"] == 0.35
     # The spread the slow top reacts to is published, not just inferred.
     assert paths["/Diagnostics/Deye/CellSpread"] == 20.0
 
@@ -246,16 +253,15 @@ def test_a_pack_counted_in_0x364_but_never_seen_is_covered():
 
 def test_an_unknown_pack_mos_state_counts_as_charging():
     # No 0x111 for pack 2, so its charge MOS is unknown rather than open.
-    # Unknown must be treated as charging: throttling a pack that turns out
-    # to be idle costs a little current, not throttling one that is charging
-    # costs the cell.
+    # Unknown must still trigger the guard for cell safety, without inflating
+    # the charging-pack multiplier beyond packs with a fresh charge_closed=True.
     policy = evaluate_policy(
         two_pack_cache(pack2_flags_frame=False).snapshot(at=1000.2)
     )
 
     assert policy["charge_taper"]["max_cell_v"] == 3.650
     assert policy["charge_taper"]["active"] is True
-    assert policy["effective_limits"]["ccl_a"] == 0.7
+    assert policy["effective_limits"]["ccl_a"] == 0.35
 
 
 def test_without_per_pack_cells_the_bank_frame_governs():
@@ -286,15 +292,16 @@ def _policy_at(timestamp: float) -> dict:
 
 
 def test_replay_of_the_real_crossing_window():
-    # Top cell 3.559 V: the knee ladder says 8 A, but this bank was carrying a
-    # 126 mV intra-pack spread, so the slow top takes it to 4 A (BMS asked 20).
+    # Top cell 3.559 V across 2 charging packs: both the knee ladder
+    # (2 A/pack * 2 = 4 A) and the 126 mV slow top (2 A/pack * 2 = 4 A) agree
+    # on 4 A (BMS asked 20).
     policy = _policy_at(929.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.559
     assert policy["charge_taper"]["spread_mv"] == 126.0
     assert policy["raw_limits"]["ccl_a"] == 20.0
     assert policy["effective_limits"]["ccl_a"] == 4.0
 
-    # Runner at 3.649 V: the last rung holds 0.7 A, no alarm yet.
+    # Runner at 3.649 V (2 charging packs): 0.35 A/pack * 2 = 0.7 A, no alarm yet.
     policy = _policy_at(1009.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.649
     assert policy["effective_limits"]["ccl_a"] == 0.7
@@ -321,17 +328,18 @@ def test_replay_of_the_real_crossing_window():
     policy = _policy_at(1015.5)
     assert policy["charge_taper"]["max_cell_v"] == 3.578
     assert policy["charge_taper"]["bank_max_cell_v"] == 3.646
-    # Pack 1 is imbalanced in its own right, so the slow top holds 2 A even
-    # though the knee ladder's first rung would allow 8.
+    # Pack 1 is imbalanced in its own right (>=150 mV) and is now the sole
+    # charging pack, so the slow top scales to 1 * 1.5 A = 1.5 A even though
+    # the knee ladder's first rung allows 1 * 2.0 A = 2.0 A.
     assert policy["charge_taper"]["spread_mv"] >= 150.0
-    assert policy["effective_limits"]["ccl_a"] == 2.0
+    assert policy["effective_limits"]["ccl_a"] == 1.5
 
 
 def test_ladder_can_be_installed_from_config():
     # The installer config is a shell string, so the syntax is checked at the
     # boundary; the ladder itself is still validated by PolicyConfig.
-    steps = parse_step_table("3.55:8, 3.60:1.5,3.63:0.7")
-    assert steps == ((3.55, 8.0), (3.6, 1.5), (3.63, 0.7))
+    steps = parse_step_table("3.55:2, 3.60:0.75,3.63:0.35")
+    assert steps == ((3.55, 2.0), (3.6, 0.75), (3.63, 0.35))
     assert PolicyConfig(taper_steps=steps).taper_steps == steps
 
 
@@ -357,16 +365,16 @@ def test_the_installer_passes_the_ladder_through():
 
 
 def test_a_wide_intra_pack_spread_slows_the_top():
-    # 3.50 V top cell, 120 mV spread, BMS asking 211.6 A: the knee ladder is
-    # silent (below 3.55) but the slow top clamps to 4 A, which is the whole
-    # point - the balancer needs time, not a lower peak.
+    # 3.50 V top cell, 120 mV spread on a single pack, BMS asking 211.6 A: the
+    # knee ladder is silent (below 3.55) but the slow top clamps to 2 A/pack
+    # (1 charging pack -> 2.0 A).
     policy = evaluate_policy(
         charging_cache(max_cell_mv=3500, spread_mv=120).snapshot(at=1000.2)
     )
     assert policy["charge_taper"]["spread_mv"] == 120.0
     assert policy["charge_taper"]["balance_active"] is True
-    assert policy["charge_taper"]["balance_cap_a"] == 4.0
-    assert policy["effective_limits"]["ccl_a"] == 4.0
+    assert policy["charge_taper"]["balance_cap_a"] == 2.0
+    assert policy["effective_limits"]["ccl_a"] == 2.0
 
 
 def test_a_wider_spread_slows_it_further():
@@ -374,8 +382,8 @@ def test_a_wider_spread_slows_it_further():
     policy = evaluate_policy(
         charging_cache(max_cell_mv=3550, spread_mv=160).snapshot(at=1000.2)
     )
-    assert policy["charge_taper"]["balance_cap_a"] == 2.0
-    assert policy["effective_limits"]["ccl_a"] == 2.0
+    assert policy["charge_taper"]["balance_cap_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 1.5
 
 
 def test_a_balanced_pack_keeps_the_bms_request():
@@ -444,10 +452,14 @@ def test_no_charging_pack_means_no_spread_to_report():
 
 
 def test_a_zero_cap_is_refused_in_the_knee_ladder():
-    # A 0 A rung blocks charge without the 3.65 V stop, its alarm or the
-    # blocked CVL - the ladder must not be able to create that from config.
+    # A 0 A rung (or one small enough to round to 0 A) blocks charge without
+    # the 3.65 V stop, its alarm or the blocked CVL - refuse it from config.
     with pytest.raises(ValueError, match="positive current cap"):
         PolicyConfig(taper_steps=parse_step_table("3.55:8,3.65:0"))
+    with pytest.raises(ValueError, match="positive current cap"):
+        PolicyConfig(taper_steps=((3.55, 0.0004),))
+    with pytest.raises(ValueError, match="positive current cap"):
+        PolicyConfig(balance_spread_steps=((100.0, 0.0004),))
 
 
 def test_the_slow_top_can_be_switched_off_explicitly():
@@ -540,8 +552,264 @@ def test_a_configured_gate_moves_the_slow_top():
         snapshot, config=PolicyConfig(balance_start_cell_v=3.40)
     )
     assert calibrated["charge_taper"]["balance_active"] is True
-    assert calibrated["charge_taper"]["balance_cap_a"] == 4.0
-    assert calibrated["effective_limits"]["ccl_a"] == 4.0
+    assert calibrated["charge_taper"]["balance_cap_a"] == 2.0
+    assert calibrated["effective_limits"]["ccl_a"] == 2.0
+
+
+def _multi_pack_balance_cache(
+    packs_spec: list[tuple[int, int, bool | None]],
+) -> VirtualBatteryCache:
+    """Build a bank from ``(max_mv, min_mv, charge_closed)`` tuples per pack."""
+
+    n = len(packs_spec)
+    bank_max = max(hi for hi, _, _ in packs_spec)
+    bank_min = min(lo for _, lo, _ in packs_spec)
+    bank_cells = (
+        bank_max.to_bytes(2, "little")
+        + bank_min.to_bytes(2, "little")
+        + bytes.fromhex("E600E600")
+    ).hex().upper()
+    frames = [
+        frame("351", "48024408FC08E001", 1000.02),
+        frame("355", "6400640000000000", 1000.03),
+        frame("356", "E6140000E6000000", 1000.04),
+        frame("359", "0000000000000000", 1000.05),
+        frame("35C", "4000000000000000", 1000.06),
+        frame("35E", "44593030311CFC08", 1000.07),
+        frame("361", bank_cells, 1000.08),
+        frame("364", f"{n:02X}000000{n:02X}000000", 1000.09),
+        frame("371", "4408FC0800000000", 1000.10),
+    ]
+    for idx, (hi, lo, charge_closed) in enumerate(packs_spec):
+        if charge_closed is not None:
+            flags = "0000000000000031" if charge_closed else "0000000000000021"
+            frames.append(frame(f"{0x110 + idx:03X}", flags, 1000.00 + idx * 0.001))
+        cells = (
+            hi.to_bytes(2, "little") + lo.to_bytes(2, "little") + bytes.fromhex("E600E600")
+        ).hex().upper()
+        frames.append(frame(f"{0x200 + idx:03X}", cells, 1000.01 + idx * 0.001))
+        frames.append(frame(f"{0x400 + idx:03X}", "0000000000001200", 1000.11 + idx * 0.001))
+    cache = VirtualBatteryCache()
+    cache.apply_all(tuple(sorted(frames, key=lambda each: each.timestamp)))
+    return cache
+
+
+def test_slow_top_scales_by_charging_pack_count():
+    # Two charging packs, only pack 1 imbalanced (120 mV -> 2 A/pack): because
+    # parallel packs split current, the bank cap scales to 2 * 2 A = 4 A.
+    p2_120 = evaluate_policy(
+        _multi_pack_balance_cache([(3500, 3380, True), (3490, 3470, True)]).snapshot(
+            at=1000.2
+        )
+    )
+    assert p2_120["charge_taper"]["balance_cap_a"] == 4.0
+    assert p2_120["effective_limits"]["ccl_a"] == 4.0
+
+    # At >=150 mV on two charging packs: 2 * 1.5 A = 3.0 A.
+    p2_160 = evaluate_policy(
+        _multi_pack_balance_cache([(3510, 3350, True), (3500, 3480, True)]).snapshot(
+            at=1000.2
+        )
+    )
+    assert p2_160["charge_taper"]["balance_cap_a"] == 3.0
+    assert p2_160["effective_limits"]["ccl_a"] == 3.0
+
+    # Three charging packs: 3 * 1.5 A = 4.5 A.
+    p3_160 = evaluate_policy(
+        _multi_pack_balance_cache(
+            [(3510, 3350, True), (3500, 3480, True), (3490, 3470, True)]
+        ).snapshot(at=1000.2)
+    )
+    assert p3_160["charge_taper"]["balance_cap_a"] == 4.5
+    assert p3_160["effective_limits"]["ccl_a"] == 4.5
+
+    # Once pack 2 isolates (charge MOS open), only 1 pack takes current: the
+    # cap drops back to 1 * 1.5 A = 1.5 A instead of pushing 3 A into pack 1.
+    p1_iso = evaluate_policy(
+        _multi_pack_balance_cache([(3510, 3350, True), (3540, 3520, False)]).snapshot(
+            at=1000.2
+        )
+    )
+    assert p1_iso["charge_taper"]["balance_cap_a"] == 1.5
+    assert p1_iso["effective_limits"]["ccl_a"] == 1.5
+
+
+def test_unknown_pack_mos_does_not_inflate_balance_scaling():
+    # Pack 2 has cell extrema but no 0x111 MOS frame: unknown MOS must not
+    # inflate the current multiplier above packs with a fresh True MOS.
+    policy = evaluate_policy(
+        _multi_pack_balance_cache([(3510, 3350, True), (3500, 3480, None)]).snapshot(
+            at=1000.2
+        )
+    )
+    assert policy["charge_taper"]["balance_cap_a"] == 1.5
+    assert policy["effective_limits"]["ccl_a"] == 1.5
+
+
+def test_isolated_seen_pack_with_unseen_expected_pack_still_throttles_at_3650():
+    # Regression (review finding 1): bank.pack_count=2, pack 1 is isolated
+    # (mos.charge_closed=False) and pack 2 has sent no frames yet.  The bank
+    # charge path stays open via 0x364 and bank max sits at exact 3.650 V (the
+    # >3.65 stop has not fired).  Both the knee ladder and slow top must still
+    # throttle at 1x pack cap rather than multiplying by 0 and bypassing CCL.
+    cache = two_pack_cache(
+        pack1_charge_open=True,
+        pack2_flags_frame=False,
+        pack2_cells_frame=False,
+    )
+    policy = evaluate_policy(cache.snapshot(at=1000.2))
+    assert policy["permissions"]["allow_charge"] is True
+    assert policy["standard_alarms"]["/Alarms/HighCellVoltage"] == 0
+    assert policy["charge_taper"]["active"] is True
+    assert policy["effective_limits"]["ccl_a"] == 0.35
+
+    # Slow top too: bank spread >= 150 mV and bank max >= 3.45 V must throttle
+    # the unseen charging pack at 1 * 1.5 A = 1.5 A instead of returning None.
+    bank_cells = (3520).to_bytes(2, "little").hex().upper() + (3350).to_bytes(
+        2, "little"
+    ).hex().upper() + "E600E600"
+    slow_cache = VirtualBatteryCache()
+    slow_cache.apply_all(
+        (
+            frame("110", "0000000000000021", 1000.00),
+            frame("200", "E00CC00CE600E600", 1000.01),
+            frame("351", "4802C800FC08E001", 1000.02),
+            frame("355", "6400640000000000", 1000.03),
+            frame("356", "E6140000E6000000", 1000.04),
+            frame("359", "0000000000000000", 1000.05),
+            frame("35C", "4000000000000000", 1000.06),
+            frame("35E", "44593030311CFC08", 1000.07),
+            frame("361", bank_cells, 1000.08),
+            frame("364", "0200000002000000", 1000.09),
+            frame("371", "C800FC0800000000", 1000.10),
+            frame("400", "0000000000001200", 1000.11),
+        )
+    )
+    slow_policy = evaluate_policy(slow_cache.snapshot(at=1000.2))
+    assert slow_policy["charge_taper"]["balance_active"] is True
+    assert slow_policy["charge_taper"]["balance_cap_a"] == 1.5
+    assert slow_policy["effective_limits"]["ccl_a"] == 1.5
+
+
+def test_stale_disconnected_pack_never_inflates_multiplier():
+    # Regression (review finding 2): pack 2 was seen at t=1000 s, then goes
+    # offline while 0x364 drops pack_count back to 1.  Once pack 2's 0x111
+    # goes stale (mos.charge_closed -> None), the multiplier must fall back to
+    # 1 so the single active pack gets 2.0 A at 3.56 V, not 4.0 A.
+    cache = _multi_pack_balance_cache([(3560, 3540, True), (3490, 3470, True)])
+    p1_cells = (3560).to_bytes(2, "little").hex().upper() + (3540).to_bytes(
+        2, "little"
+    ).hex().upper() + "E600E600"
+    bank_cells = p1_cells
+    t = 1060.0
+    cache.apply_all(
+        (
+            frame("110", "0000000000000031", t),
+            frame("200", p1_cells, t + 0.01),
+            frame("351", "48024408FC08E001", t + 0.02),
+            frame("355", "6400640000000000", t + 0.03),
+            frame("356", "E6140000E6000000", t + 0.04),
+            frame("359", "0000000000000000", t + 0.05),
+            frame("35C", "4000000000000000", t + 0.06),
+            frame("35E", "44593030311CFC08", t + 0.07),
+            frame("361", bank_cells, t + 0.08),
+            frame("364", "0100000001000000", t + 0.09),
+            frame("371", "4408FC0800000000", t + 0.10),
+            frame("400", "0000000000001200", t + 0.11),
+        )
+    )
+    policy = evaluate_policy(cache.snapshot(at=t + 0.2))
+    assert policy["diagnostics"]["pack_count"] == 1
+    assert policy["charge_taper"]["cap_a"] == 2.0
+    assert policy["effective_limits"]["ccl_a"] == 2.0
+
+
+def test_scaled_config_parsers_refuse_ambiguous_bare_tables():
+    # Regression (review finding 3): old bare configs must fail fast instead of
+    # silently doubling currents on multi-pack banks.
+    steps, per_pack = parse_scaled_step_table("pack:3.55:2,3.60:0.75,3.63:0.35")
+    assert per_pack is True
+    assert steps == ((3.55, 2.0), (3.6, 0.75), (3.63, 0.35))
+
+    bank_steps, bank_per_pack = parse_scaled_step_table("bank:3.55:8,3.60:1.5,3.63:0.7")
+    assert bank_per_pack is False
+    assert bank_steps == ((3.55, 8.0), (3.6, 1.5), (3.63, 0.7))
+
+    b_steps, b_per_pack = parse_scaled_balance_steps("bank:100:4,150:2")
+    assert b_per_pack is False
+    assert b_steps == ((100.0, 4.0), (150.0, 2.0))
+    assert parse_scaled_balance_steps("off") == ((), True)
+
+    with pytest.raises(ValueError, match="pack:' or 'bank:'"):
+        parse_scaled_step_table("3.55:8,3.60:1.5,3.63:0.7")
+    with pytest.raises(ValueError, match="pack:' or 'bank:'"):
+        parse_scaled_balance_steps("100:4,150:2")
+
+    # Publisher CLI rejects bare legacy tables and honors bank: as fixed bank cap.
+    parser = build_parser()
+    with pytest.raises(ValueError, match="pack:' or 'bank:'"):
+        _policy_config(parser.parse_args(["--taper-steps", "3.55:8,3.60:1.5"]))
+    with pytest.raises(ValueError, match="pack:' or 'bank:'"):
+        _policy_config(parser.parse_args(["--balance-spread-steps", "100:4,150:2"]))
+
+    bank_cfg = _policy_config(
+        parser.parse_args(
+            [
+                "--taper-steps",
+                "bank:3.55:8,3.60:1.5,3.63:0.7",
+                "--balance-spread-steps",
+                "bank:100:4,150:2",
+            ]
+        )
+    )
+    two_pack_taper = evaluate_policy(
+        _multi_pack_balance_cache([(3560, 3540, True), (3490, 3470, True)]).snapshot(
+            at=1000.2
+        ),
+        config=bank_cfg,
+    )
+    assert two_pack_taper["effective_limits"]["ccl_a"] == 8.0
+    two_pack_bal = evaluate_policy(
+        _multi_pack_balance_cache([(3510, 3350, True), (3490, 3470, True)]).snapshot(
+            at=1000.2
+        ),
+        config=bank_cfg,
+    )
+    assert two_pack_bal["effective_limits"]["ccl_a"] == 2.0
+
+
+def test_knee_ladder_scales_by_charging_pack_count():
+    # Balanced packs (spread 20 mV) hitting 3.56, 3.61, 3.64 V scale per pack:
+    # 2 charging packs -> 4.0 / 1.5 / 0.7 A; 3 -> 6.0 / 2.25 / 1.05 A; when
+    # one pack isolates, the cap drops back to the remaining charging pack(s).
+    for mv, expected_2, expected_3, expected_iso in (
+        (3560, 4.0, 6.0, 2.0),
+        (3610, 1.5, 2.25, 0.75),
+        (3640, 0.7, 1.05, 0.35),
+    ):
+        p2 = evaluate_policy(
+            _multi_pack_balance_cache([(mv, mv - 20, True), (3490, 3470, True)]).snapshot(
+                at=1000.2
+            )
+        )
+        assert p2["charge_taper"]["cap_a"] == expected_2
+        assert p2["effective_limits"]["ccl_a"] == expected_2
+
+        p3 = evaluate_policy(
+            _multi_pack_balance_cache(
+                [(mv, mv - 20, True), (3490, 3470, True), (3490, 3470, True)]
+            ).snapshot(at=1000.2)
+        )
+        assert p3["charge_taper"]["cap_a"] == expected_3
+        assert p3["effective_limits"]["ccl_a"] == expected_3
+
+        p_iso = evaluate_policy(
+            _multi_pack_balance_cache([(mv, mv - 20, True), (3540, 3520, False)]).snapshot(
+                at=1000.2
+            )
+        )
+        assert p_iso["charge_taper"]["cap_a"] == expected_iso
+        assert p_iso["effective_limits"]["ccl_a"] == expected_iso
 
 
 def test_the_bms_reports_the_balance_mask_not_the_start_threshold():
