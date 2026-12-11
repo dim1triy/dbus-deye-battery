@@ -69,6 +69,10 @@ class _Bus:
         return ["com.victronenergy.battery.deye_lv"]
 
 
+def SessionBus(private=True):
+    return _Bus()
+
+
 def SystemBus(private=True):
     return _Bus()
 
@@ -82,6 +86,10 @@ def _run(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
     (tmp_path / "dbus.py").write_text(STUB)
     environment = dict(os.environ)
     environment["PYTHONPATH"] = str(tmp_path)
+    # snapshot.py prefers dbus.SessionBus when DBUS_SESSION_BUS_ADDRESS is set
+    # (a PC-side fallback).  These tests model the GX, where there is no
+    # session bus: an ambient desktop session must not change the result.
+    environment.pop("DBUS_SESSION_BUS_ADDRESS", None)
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
         capture_output=True,
