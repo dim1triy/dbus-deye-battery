@@ -188,10 +188,12 @@ meter before it goes anywhere near the battery.**
 ### Charge current taper (knee guard)
 
 The one deliberate downward exception: when the highest cell approaches the
-LFP knee, the published CCL is clamped *below* the BMS request by a ladder
-(default `3.55/3.60/3.63 V -> 8/1.5/0.7 A`, defined in `PolicyConfig` and
-overridable with `TAPER_STEPS=3.55:8,3.60:1.5,3.63:0.7` in the service
-config). It never invents current - climbing the ladder
+LFP knee, the published CCL ceiling is clamped *below* the BMS request by a
+ladder (default `3.55/3.60/3.63 V -> 2/0.75/0.35 A/pack`, multiplied by the
+count of packs with a fresh `mos.charge_closed=True` — giving `4/1.5/0.7 A` on
+two charging packs — defined in `PolicyConfig` and overridable with
+`TAPER_STEPS=pack:3.55:2,3.60:0.75,3.63:0.35` or `bank:...` in the service
+config; bare values without `pack:`/`bank:` are refused at startup). It never
 only lowers what the battery asked for - and it is stateless, so an
 interrupted charge window resumes at whatever cap the current cell voltages
 demand. The ladder exists because a ~200 mV intra-pack spread lets the
@@ -210,12 +212,17 @@ it.
 
 Beside the ladder there is a balance-aware slow top: above the configurable
 `BALANCE_START_CELL_V` gate (default 3.45 V/cell) a wide intra-pack spread
-clamps the published CCL further (default `100 mV -> 4 A`, `150 mV -> 2 A`,
-`BALANCE_SPREAD_STEPS`). It is not a safety limit - the 3.65 V stop is - but
-an imbalanced pack defeats the ladder: a runner 150 mV above its siblings
-reaches 3.65 V while the bank is still far below CVL, and the passive balancer
-only works while the pack is charging. Slowing the top turns the minutes a
-15 A charge gives it into hours.
+clamps the published CCL ceiling further (default `100 mV -> 2 A/pack`,
+`150 mV -> 1.5 A/pack`, `BALANCE_SPREAD_STEPS=pack:...` or `bank:...`, scaled
+by charging packs — giving a 4 A / 3 A ceiling on two charging packs, dropping
+to 2 A / 1.5 A if one pack isolates). Note that this sets an upper bank current
+ceiling only (it does not control per-pack sharing or override DVCC voltage
+limits); on one 2-pack capture balancer masks dropped off below ~1.0–1.5 A/pack,
+so scaling by active packs avoids needlessly clamping multi-pack banks into that
+region. It is not a safety limit - the 3.65 V stop is - but an imbalanced pack
+above its siblings reaches 3.65 V while the bank is still far below CVL, and
+the passive balancer only works while the pack is charging. Slowing the top
+turns the minutes a 15 A charge gives it into hours.
 
 The gate is a fork-side heuristic, not a value the BMS reports: the CAN frames
 carry the balance mask (which cells shunt), never the start voltage. 3.45 V is

@@ -38,9 +38,9 @@ from .can_keepalive import (
 from .decoder import MAX_PACKS
 from .policy import (
     PolicyConfig,
-    parse_balance_steps,
     parse_cell_voltage,
-    parse_step_table,
+    parse_scaled_balance_steps,
+    parse_scaled_step_table,
 )
 from .venus_discovery import VebusLocator, read_vebus_voltage
 from .venus_instance import (
@@ -552,13 +552,19 @@ def _policy_config(arguments: argparse.Namespace) -> PolicyConfig:
         product_id=PRODUCT_ID, device_instance=arguments.device_instance
     )
     if arguments.taper_steps:
-        # Fail fast on a typo: a malformed ladder must stop the service, not
+        # Fail fast on a typo or ambiguous bare legacy table: a malformed or
+        # unit-ambiguous ladder must stop the service, not double currents or
         # leave the runner cell unthrottled.
-        config = replace(config, taper_steps=parse_step_table(arguments.taper_steps))
+        taper_steps, taper_per_pack = parse_scaled_step_table(arguments.taper_steps)
+        config = replace(config, taper_steps=taper_steps, taper_per_pack=taper_per_pack)
     if arguments.balance_spread_steps:
+        balance_steps, balance_per_pack = parse_scaled_balance_steps(
+            arguments.balance_spread_steps
+        )
         config = replace(
             config,
-            balance_spread_steps=parse_balance_steps(arguments.balance_spread_steps),
+            balance_spread_steps=balance_steps,
+            balance_per_pack=balance_per_pack,
         )
     if arguments.balance_start_cell_v:
         # Fail fast on a typo: a gate at or above the stop would silently
@@ -574,11 +580,17 @@ def _policy_config(arguments: argparse.Namespace) -> PolicyConfig:
     # The installed ladder is not readable anywhere else on the GX, so say it
     # once at startup: the operator needs to see that a config edit took
     # effect, and the default table without one.
+    taper_unit = "A/pack" if config.taper_per_pack else "A(bank)"
+    balance_unit = "A/pack" if config.balance_per_pack else "A(bank)"
     logging.info(
         "charge taper ladder: %s; balance slow top: %s; balance start: %g V/cell",
-        ", ".join(f"{voltage:g}V->{cap:g}A" for voltage, cap in config.taper_steps),
         ", ".join(
-            f"{spread:g}mV->{cap:g}A" for spread, cap in config.balance_spread_steps
+            f"{voltage:g}V->{cap:g}{taper_unit}"
+            for voltage, cap in config.taper_steps
+        ),
+        ", ".join(
+            f"{spread:g}mV->{cap:g}{balance_unit}"
+            for spread, cap in config.balance_spread_steps
         )
         or "off",
         config.balance_start_cell_v,
@@ -812,18 +824,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--taper-steps",
         default=None,
-        help="charge-current ladder as V:A pairs, e.g. 3.55:8,3.60:1.5,3.63:0.7. "
-        "Overrides the built-in table; ascending voltages, caps must never "
-        "increase, no zero cap.  Install it through TAPER_STEPS in the "
-        "service config.",
+        help="charge-current ladder as 'pack:V:A,...' (per charging pack) or "
+        "'bank:V:A,...' (fixed bank cap), e.g. pack:3.55:2,3.60:0.75,3.63:0.35. "
+        "Bare values without pack:/bank: are refused so old configs never "
+        "silently change units. Ascending voltages, caps non-increasing and >= "
+        "0.01 A. Install it through TAPER_STEPS in the service config.",
     )
     parser.add_argument(
         "--balance-spread-steps",
         default=None,
-        help="balance slow top as mV:A pairs, e.g. 100:4,150:2. Above the "
-        "balance-start gate a wider intra-pack spread clamps the published "
-        "CCL further, to give the passive balancer time. 'off' or 'none' "
-        "disables it; an empty value keeps the built-in default.",
+        help="balance slow top as 'pack:mV:A,...' (per charging pack) or "
+        "'bank:mV:A,...' (fixed bank cap), e.g. pack:100:2,150:1.5. Bare "
+        "values without pack:/bank: are refused. 'off' or 'none' disables it; "
+        "an empty value keeps the built-in per-pack default.",
     )
     parser.add_argument(
         "--balance-start-cell-v",

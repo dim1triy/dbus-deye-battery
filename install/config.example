@@ -53,28 +53,32 @@ MODEL=
 # cell voltages; otherwise 16 is assumed.  Setting it is the safest choice.
 CELL_COUNT=
 
-# Charge-current ladder of the knee guard, as V:A pairs.  Below the first
-# voltage the BMS request passes untouched; from each threshold up the
-# published CCL is clamped to that cap (never above what the BMS asked).
-# Defaults to 3.55:8,3.60:1.5,3.63:0.7 -- the caps are chosen so the current
-# has fallen to about an amp by the time the runner cell reaches the 3.65 V
-# stop, which the Multi's own charge control otherwise overshoots.
+# Charge-current ladder of the knee guard, prefixed with pack: (per charging
+# pack, multiplied by packs with fresh mos.charge_closed=True) or bank: (fixed
+# bank-wide cap), as V:A pairs.  Below the first voltage the BMS request passes
+# untouched; above it the published CCL ceiling is clamped downward (never above
+# what the BMS asked).  Empty uses the built-in per-pack default
+# 3.55:2,3.60:0.75,3.63:0.35 (4 / 1.5 / 0.7 A on 2 charging packs,
+# 2 / 0.75 / 0.35 A on 1 pack).  Because this only sets an upper bank current
+# ceiling, actual pack current can still be lower under DVCC voltage limits or
+# BMS throttling; on one 2-pack capture balancer masks dropped off below
+# ~1.0-1.5 A/pack, so per-pack scaling avoids clamping multi-pack banks down
+# unnecessarily at 3.55 V while braking per pack before the 3.65 V stop.
 #
-# The values are per cell, so they do not change with CELL_COUNT.  Keep the
-# voltages ascending, the caps non-increasing and never use 0: zeroing charge
-# is the job of the 3.65 V stop, which also alarms and blocks the CVL.  A
-# malformed value stops the service instead of silently disabling the clamp.
+# Bare V:A values without pack:/bank: are refused at startup so an older config
+# cannot silently change units.  Keep voltages ascending, caps non-increasing
+# and >= 0.01 A (never 0: zeroing charge is the job of the 3.65 V stop).
+# Example: TAPER_STEPS=pack:3.55:2,3.60:0.75,3.63:0.35
 TAPER_STEPS=
 
-# Balance-aware slow top, as mV:A pairs.  Above the configurable
-# BALANCE_START_CELL_V gate (default 3.45 V/cell), a wide spread inside one
-# pack clamps the published CCL further: a pack whose cells sit 100 mV apart
-# charges at 4 A, 150 mV apart at 2 A.  The point is not the peak cell - the
-# knee guard handles that - but time: the passive balancer only works while
-# the pack is charging, and a 15 A charge gives it minutes.  Defaults to
-# 100:4,150:2; set it to "off" to disable the slow top (the knee ladder still
-# applies).  Empty means "use the default", which is also what an upgrade from
-# a config without this key gets.
+# Balance-aware slow top, prefixed with pack: or bank: as mV:A pairs (or "off"
+# to disable; empty keeps the built-in per-pack default 100:2,150:1.5, e.g.
+# 4 A / 3 A ceiling on 2 charging packs).  Above the configurable
+# BALANCE_START_CELL_V gate (default 3.45 V/cell), a wide spread inside any
+# charging pack clamps the published bank CCL ceiling further to buy the
+# passive balancer time (the driver only bounds maximum bank current; it does
+# not control pack current sharing or override DVCC voltage limits).  Bare
+# mV:A values without pack:/bank: are refused at startup.
 BALANCE_SPREAD_STEPS=
 
 # Per-cell voltage above which the balance slow top may engage.  This is a

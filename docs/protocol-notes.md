@@ -272,10 +272,12 @@ structure above, so it is kept as a loose observation.
 
 **Implemented, evidence-backed.** `system.substate_raw`-style honesty: the
 guard only ever LOWERS what the battery requested. When the highest cell
-approaches the LFP knee, the published CCL is clamped by a ladder (default
-`3.55/3.60/3.63 V -> 8/1.5/0.7 A`, a `PolicyConfig` field, overridable with
-`TAPER_STEPS` in the service config); below the first rung the BMS request
-passes untouched,
+approaches the LFP knee, the published CCL ceiling is clamped by a ladder
+(default `3.55/3.60/3.63 V -> 2/0.75/0.35 A/pack`, multiplied by the count of
+packs with fresh `mos.charge_closed=True` — `4/1.5/0.7 A` on two charging
+packs — a `PolicyConfig` field, overridable with `TAPER_STEPS=pack:...` or
+`bank:...` in the service config; bare values without unit prefix are refused);
+below the first rung the BMS request passes untouched,
 and the hard 3.65 V stop + alarm keep their semantics. The ladder has no
 0 A rung on purpose: a taper-induced zero would block charge without the
 stop, the alarm or the blocked-charge CVL, so zeroing stays the stop's job.
@@ -289,22 +291,27 @@ reached (observed live: pack 2's top cell read 3.651 V at 22:42:49 UTC on
 window around the crossing ships as
 `tests/data/policy/deye-se-f5p2-crossing-window.log`, thinned to one frame
 per id every 2 s, and is replayed by
-`tests/test_charge_taper.py`: at 3.559 V the ladder allows 8 A but the
-126 mV slow top publishes 4 A, at 3.649 V it holds 0.7 A, at 3.651 V the
-existing stop and alarm win, and
-once the stop clears the guard re-engages at whatever cap the cells
-demand.
+`tests/test_charge_taper.py`: at 3.559 V across 2 charging packs both the
+  ladder (2 A/pack * 2 = 4 A) and the 126 mV slow top (2 A/pack * 2 = 4 A)
+  publish 4 A, at 3.649 V it holds 0.7 A, at 3.651 V the existing stop and
+  alarm win, and once pack 2 isolates the slow top scales to the single
+  remaining pack.
 
 A balance-aware slow top sits beside the ladder: above a configurable
 `balance_start_cell_v` gate (default 3.45 V/cell) a wide intra-pack spread
-clamps the published CCL further (default `100 mV -> 4 A`, `150 mV -> 2 A`,
-`BALANCE_SPREAD_STEPS`, per-pack and only for packs that are accepting
-charge). It exists because the ladder alone cannot help an imbalanced bank:
-the preserved crossing window carries a 126 mV intra-pack spread, wide
-enough that the runner cell reaches the 3.65 V stop while the bank is still
-well below its ceiling - no non-zero cap can hold it there. Slowing the top
-does not move the peak much; it buys the passive balancer time, which is the
-only thing that shrinks the spread.
+clamps the published CCL ceiling further (default `100 mV -> 2 A/pack`,
+`150 mV -> 1.5 A/pack`, `BALANCE_SPREAD_STEPS=pack:...` or `bank:...`, scaled
+by fresh charging packs — skipping isolated and stale/disconnected packs).
+This sets an upper bank current ceiling only (it does not force per-pack
+current sharing or override DVCC voltage limits); on one 2-pack SE-F5 Pro-C
+capture balancer masks dropped off below ~1.0–1.5 A/pack, so scaling by active
+packs avoids throttling multi-pack banks below that region without over-driving
+a single remaining pack once its siblings isolate. It exists because the ladder alone cannot help an
+imbalanced bank: the preserved crossing window carries a 126 mV intra-pack
+spread, wide enough that the runner cell reaches the 3.65 V stop while the
+bank is still well below its ceiling - no non-zero cap can hold it there.
+Slowing the top does not move the peak much; it buys the passive balancer
+time, which is the only thing that shrinks the spread.
 
 **The gate is a fork-side heuristic, not a BMS-reported threshold.** The PCS
 CAN frames carry the balance MASK (which cells shunt, `cells.balance_mask`
